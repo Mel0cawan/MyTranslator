@@ -90,6 +90,17 @@ def test_organize_renames_reorders_and_moves_lessons():
             app.jobs.clear()
 
 
+def test_link_errors_explain_protected_sites():
+    from pipeline import link_error
+    udemy = link_error("https://www.udemy.com/course/x/learn/lecture/1", "ERROR: [udemy:course] course: Unable to extract course id", "abrir")
+    assert udemy.startswith("A Udemy não deixa programas baixarem")
+    assert "DRM" in link_error("https://site.com/v", "ERROR: [generic] This video is DRM protected", "baixar")
+    assert "pede login" in link_error("https://youtu.be/x", "ERROR: [youtube] x: Private video. Sign in if you've been granted access", "abrir")
+    assert "pede login" in link_error("https://site.com/v", "ERROR: Unable to download webpage: HTTP Error 403: Forbidden", "abrir")
+    other = link_error("https://notudemy.com/v", "ERROR: Unsupported URL: https://notudemy.com/v", "abrir")  # domínio parecido não conta
+    assert other.startswith("Não foi possível abrir esse link.") and "Unsupported URL" in other
+
+
 if __name__ == "__main__":
     for name, test in list(globals().items()):
         if name.startswith("test_"):

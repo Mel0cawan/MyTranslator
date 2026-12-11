@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import textwrap
 import urllib.error
+import urllib.parse
 import urllib.request
 import wave
 from pathlib import Path
@@ -79,6 +80,24 @@ def check_tools():
         raise UserError(f"Falta o modelo de tradução. Rode no terminal: ollama pull {TRANSLATOR}")
 
 
+# sites de cursos que bloqueiam programas de download: anti-robô, login e proteção contra cópia
+PROTECTED = {"udemy.com": "A Udemy"}
+OPEN_VIDEO = "Use um arquivo de vídeo que você tenha ou o link de um vídeo público."
+
+
+def link_error(url, error, doing):
+    """Explica por que o yt-dlp não abriu ou não baixou o link, sem jargão quando o motivo é conhecido."""
+    host, text = urllib.parse.urlsplit(url).hostname or "", str(error).lower()
+    site = next((name for domain, name in PROTECTED.items() if host == domain or host.endswith("." + domain)), None)
+    if site:
+        return f"{site} não deixa programas baixarem as aulas: ela bloqueia o acesso automático, pede login e protege os vídeos contra cópia. {OPEN_VIDEO}"
+    if "drm" in text:
+        return f"Esse vídeo é protegido contra cópia (DRM), então nenhum programa consegue baixá-lo. {OPEN_VIDEO}"
+    if any(word in text for word in ("login", "log in", "sign in", "cookies", "registered users", "private", "members", "403")):
+        return f"Esse site pede login ou bloqueia programas de download, então o vídeo não pode ser baixado por aqui. {OPEN_VIDEO}"
+    return f"Não foi possível {doing} esse link. Confira se ele abre no navegador. ({str(error)[-200:]})"
+
+
 def list_link(url):
     """Devolve o nome da playlist ("" para vídeo único) e (nome, link) de cada vídeo, na ordem, sem baixar nada."""
     if not shutil.which("yt-dlp"):
@@ -88,7 +107,7 @@ def list_link(url):
         out = run("yt-dlp", "--flat-playlist", "--no-playlist", "--quiet", "--no-warnings", "--encoding", "utf-8",
                   "--print", "%(webpage_url|)s\t%(url|)s\t%(playlist_title|)s\t%(title)s", "--", url)
     except RuntimeError as e:
-        raise UserError(f"Não foi possível abrir esse link. Confira se ele abre no navegador. ({str(e)[-200:]})")
+        raise UserError(link_error(url, e, "abrir"))
     entries = [line.split("\t", 3) for line in out.decode("utf-8", errors="replace").splitlines() if line.count("\t") >= 3]
     if not entries:
         raise UserError("Nenhum vídeo foi encontrado nesse link.")
@@ -104,7 +123,7 @@ def download(url, folder):
         run("yt-dlp", "--no-playlist", "--quiet", "--no-warnings", "-S", "res:1080,vcodec:h264,acodec:aac",
             "-o", folder / "source.%(ext)s", "--", url)
     except RuntimeError as e:
-        raise UserError(f"Não foi possível baixar esse link. Confira se ele abre no navegador. ({str(e)[-200:]})")
+        raise UserError(link_error(url, e, "baixar"))
 
 
 def probe(path):
