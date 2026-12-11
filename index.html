@@ -126,6 +126,9 @@ dialog { margin: auto; max-width: min(460px, 92vw); border: 0; border-radius: 12
 dialog::backdrop { background: rgb(20 37 30 / .55); }
 dialog form { display: grid; gap: 12px; }
 dialog p { color: var(--tinta-fraca); margin-bottom: 8px; }
+dialog label { display: grid; gap: 4px; }
+dialog input, dialog select { border: 1px solid var(--linha); border-radius: 8px; padding: 8px 12px; background: #fff; }
+.where { color: var(--tinta-fraca); margin-bottom: -16px; overflow-wrap: anywhere; }
 dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius: 8px; padding: 10px 18px; font-family: var(--titulo); font-size: 16px; }
 
 @media (max-width: 800px) {
@@ -203,16 +206,18 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
   </section>
 
   <section id="page-work" hidden>
+    <p class="where"></p>
     <h2 class="name"></h2>
     <div id="work" class="board">
       <ol id="steps"></ol>
       <p id="status" role="status"></p>
       <button id="retry" class="primary" style="justify-self:start">Tentar de novo</button>
     </div>
-    <div class="actions"><button class="plain delete"></button></div>
+    <div class="actions"><button class="plain edit-video">Renomear ou mover</button><button class="plain delete"></button></div>
   </section>
 
   <section id="page-play" hidden>
+    <p class="where"></p>
     <h2 class="name"></h2>
     <div>
       <video id="video" controls playsinline></video>
@@ -224,10 +229,22 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
     <div class="actions">
       <a id="save-video" class="primary" download>Baixar vídeo dublado</a>
       <a id="save-subtitle" class="plain" download>Baixar legenda (SRT)</a>
+      <button class="plain edit-video">Renomear ou mover</button>
       <button class="plain delete">Excluir vídeo</button>
     </div>
   </section>
 </main>
+
+<dialog id="edit-video" aria-labelledby="edit-title">
+  <form method="dialog">
+    <h3 id="edit-title">Renomear ou mover vídeo</h3>
+    <label>Nome do vídeo <input id="edit-name" required maxlength="200" autocomplete="off"></label>
+    <label>Playlist <select id="edit-playlist"></select></label>
+    <input id="edit-new" placeholder="Nome da nova playlist" aria-label="Nome da nova playlist" maxlength="200" autocomplete="off" hidden>
+    <p id="edit-notice" class="notice" role="status"></p>
+    <div class="actions"><button value="save" class="primary">Salvar</button><button value="" formnovalidate class="plain">Cancelar</button></div>
+  </form>
+</dialog>
 
 <dialog id="confirm-delete" aria-labelledby="confirm-title">
   <form method="dialog">
@@ -328,6 +345,8 @@ function render() {
   if (v?.status !== "ready") stop();
   if (!v) return;
   document.querySelectorAll(".name").forEach(n => n.textContent = v.name);
+  const group = videos.filter(x => x.course === v.course);
+  document.querySelectorAll(".where").forEach(n => n.textContent = v.course ? `${v.course}, vídeo ${group.indexOf(v) + 1} de ${group.length}` : "Sem playlist");
   v.status === "ready" ? play(v) : work(v);
 }
 
@@ -581,6 +600,40 @@ $("#confirm-delete").onclose = async () => {
 };
 
 // ---------- vídeo ----------
+
+document.querySelectorAll(".edit-video").forEach(button => button.onclick = () => {
+  const v = videos.find(v => v.id === selected), names = [...new Set(videos.map(v => v.course))].filter(Boolean);
+  $("#edit-name").value = v.name;
+  $("#edit-playlist").replaceChildren(el("option", { value: "" }, "Sem playlist"),
+    ...names.map(n => el("option", { value: n }, n)), el("option", { value: NEW }, "Nova playlist…"));
+  $("#edit-playlist").value = v.course;
+  $("#edit-new").value = "";
+  $("#edit-new").hidden = true;
+  $("#edit-notice").textContent = "";
+  $("#edit-video").showModal();
+});
+$("#edit-playlist").onchange = () => {
+  $("#edit-new").hidden = $("#edit-playlist").value !== NEW;
+  if (!$("#edit-new").hidden) $("#edit-new").focus();
+};
+$("#edit-video form").onsubmit = async e => {
+  if (e.submitter?.value !== "save") return;  // Cancelar só fecha
+  e.preventDefault();
+  const v = videos.find(v => v.id === selected), isNew = $("#edit-playlist").value === NEW;
+  const course = isNew ? $("#edit-new").value.trim() : $("#edit-playlist").value;
+  if (isNew && !course) {
+    $("#edit-notice").textContent = "Dê um nome para a playlist.";
+    return $("#edit-new").focus();
+  }
+  // manda a playlist inteira na ordem atual, para os outros vídeos não mudarem de lugar
+  const lessons = videos.filter(x => x.course === v.course)
+    .map(x => x.id === v.id ? { id: x.id, name: $("#edit-name").value, course } : { id: x.id, name: x.name, course: x.course });
+  try {
+    await api("organize", json(lessons));
+    $("#edit-video").close();
+    refresh();
+  } catch (err) { $("#edit-notice").textContent = err.message; }
+};
 
 $("#retry").onclick = async () => { await api(`videos/${selected}/retry`, { method: "POST" }).catch(() => {}); refresh(); };
 document.querySelectorAll("section .delete:not(#delete-playlist)").forEach(button => button.onclick = async () => {
