@@ -64,6 +64,13 @@ def test_shorten_rewrites_only_lines_that_do_not_fit():
     assert "Rewrite with about 4 words." in asked[0]  # 6 palavras * (2 s livres * 1.1 / 3 s de fala)
 
 
+def test_lessons_in_natural_order():
+    from app import lesson_order
+    names = ["Aula 10", "aula 2", "Aula 1 - Intro", "Bônus", "2. Variáveis", "10. Fim", "x²"]
+    assert sorted(names, key=lambda n: lesson_order({"name": n})) == [
+        "2. Variáveis", "10. Fim", "Aula 1 - Intro", "aula 2", "Aula 10", "Bônus", "x²"]
+
+
 if __name__ == "__main__":
     for name, test in list(globals().items()):
         if name.startswith("test_"):

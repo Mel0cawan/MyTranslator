@@ -258,7 +258,11 @@ function play(v) {
   $("#video").replaceChildren(
     el("track", { kind: "subtitles", src: base + "translated.vtt", srclang: v.target, label: to }),
     el("track", { kind: "subtitles", src: base + "original.vtt", srclang: v.source, label: from }));
-  $("#video").src = base + "dubbed.mp4";
+  const video = $("#video"), position = "position-" + v.id;
+  video.src = base + "dubbed.mp4";
+  video.currentTime = +localStorage.getItem(position) || 0;  // continua de onde parou
+  video.ontimeupdate = () => localStorage.setItem(position, video.currentTime);
+  video.onended = () => localStorage.removeItem(position);
   choices($("#audio"), [["dubbed", to], ["original", `${from} (original)`]], "dubbed", file => {
     // troca o arquivo e continua do mesmo ponto
     const video = $("#video"), { currentTime, paused, playbackRate } = video;
@@ -280,6 +284,7 @@ function showSubtitle(which) {
 function stop() {
   if (!playing) return;
   playing = null;
+  $("#video").ontimeupdate = null;  // descarregar zera o tempo, e isso não pode apagar a posição salva
   $("#video").removeAttribute("src");
   $("#video").load();  // solta o arquivo para poder ser excluído
 }
@@ -317,19 +322,24 @@ addEventListener("drop", e => {
 });
 $("#link").onsubmit = async e => {
   e.preventDefault();
+  const button = e.target.querySelector("button");
+  button.disabled = true;
+  $("#notice").textContent = "Abrindo o link…";
   try {
-    const job = await api("links", { method: "POST", headers: { "Content-Type": "application/json" },
+    const added = await api("links", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url: $("#url").value.trim(), target: $("#target").value, voice: chosen("voice") }) });
     $("#url").value = $("#notice").textContent = "";
-    selected = job.id;
+    selected = added[0].id;
     refresh();
   } catch (e) { $("#notice").textContent = e.message; }
+  button.disabled = false;
 };
 $("#retry").onclick = async () => { await api(`videos/${selected}/retry`, { method: "POST" }).catch(() => {}); refresh(); };
 document.querySelectorAll(".delete").forEach(button => button.onclick = async () => {
   const v = videos.find(v => v.id === selected);
   if (!confirm(`${button.textContent} "${v.name}"?\n\nA cópia dentro do MyTranslator é apagada. Seu arquivo original continua onde está.`)) return;
   select(null);
+  localStorage.removeItem("position-" + v.id);
   await api("videos/" + v.id, { method: "DELETE" }).catch(() => {});
   refresh();
 });

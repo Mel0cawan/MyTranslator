@@ -1,6 +1,7 @@
 """Servidor local: recebe os vídeos, processa um por vez e entrega a interface."""
 import json
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -16,7 +17,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from starlette.requests import ClientDisconnect
 
-from pipeline import LANGUAGES, ROOT, UserError, process, save
+from pipeline import LANGUAGES, ROOT, UserError, list_link, process, save
 
 PORT = 8765
 URL = f"http://127.0.0.1:{PORT}"
@@ -120,7 +121,12 @@ def languages():
 
 @app.get("/api/videos")
 def list_videos():
-    return sorted(jobs.values(), key=lambda j: j["created"], reverse=True)
+    return sorted(jobs.values(), key=lesson_order)
+
+
+def lesson_order(job):
+    """Ordem natural do nome: "Aula 2" vem antes de "Aula 10"."""
+    return [int(part) if part.isdecimal() else part.lower() for part in re.split(r"(\d+)", job["name"])]
 
 
 @app.post("/api/videos")
@@ -143,9 +149,16 @@ async def upload(request: Request, name: str, target: str, voice: str):
 def add_link(url: str = Body(), target: str = Body(), voice: str = Body()):
     if not url.startswith(("http://", "https://")):
         raise HTTPException(422, "Cole um link completo, começando com http.")
-    job = new_job(url, target, voice, url=url)
-    (VIDEOS / job["id"]).mkdir()
-    return enqueue(job)
+    try:
+        entries = list_link(url)
+    except UserError as e:
+        raise HTTPException(422, str(e))
+    added = []
+    for name, link in entries:
+        job = new_job(name, target, voice, url=link)
+        (VIDEOS / job["id"]).mkdir()
+        added.append(enqueue(job))
+    return added
 
 
 @app.post("/api/videos/{video_id}/retry")

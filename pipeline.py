@@ -79,16 +79,32 @@ def check_tools():
         raise UserError(f"Falta o modelo de tradução. Rode no terminal: ollama pull {TRANSLATOR}")
 
 
-def download(url, folder):
+def list_link(url):
+    """Devolve (nome, link) de cada vídeo: um só, ou todos de uma playlist, na ordem dela, sem baixar nada."""
     if not shutil.which("yt-dlp"):
         raise UserError("O yt-dlp não foi encontrado. Instale-o para usar links.")
     try:
-        out = run("yt-dlp", "--no-playlist", "--quiet", "--no-warnings", "--no-simulate", "--encoding", "utf-8",
-                  "-S", "res:1080,vcodec:h264,acodec:aac", "--print", "title",
-                  "-o", folder / "source.%(ext)s", "--", url)
+        # --no-playlist: um vídeo aberto dentro de uma playlist traz só ele; o link da playlist traz todos
+        out = run("yt-dlp", "--flat-playlist", "--no-playlist", "--quiet", "--no-warnings", "--encoding", "utf-8",
+                  "--print", "%(webpage_url|)s\t%(url|)s\t%(title)s", "--", url)
+    except RuntimeError as e:
+        raise UserError(f"Não foi possível abrir esse link. Confira se ele abre no navegador. ({str(e)[-200:]})")
+    entries = [line.split("\t", 2) for line in out.decode("utf-8", errors="replace").splitlines() if line.count("\t") >= 2]
+    if not entries:
+        raise UserError("Nenhum vídeo foi encontrado nesse link.")
+    if len(entries) == 1:  # vídeo único: o link da página, porque o link direto do arquivo expira
+        page, file, title = entries[0]
+        return [(title, page or file)]
+    # numa playlist, o link de cada item é o url; o webpage_url pode ser o da própria playlist
+    return [(f"{n}. {title}", file or page) for n, (page, file, title) in enumerate(entries, 1)]
+
+
+def download(url, folder):
+    try:
+        run("yt-dlp", "--no-playlist", "--quiet", "--no-warnings", "-S", "res:1080,vcodec:h264,acodec:aac",
+            "-o", folder / "source.%(ext)s", "--", url)
     except RuntimeError as e:
         raise UserError(f"Não foi possível baixar esse link. Confira se ele abre no navegador. ({str(e)[-200:]})")
-    return out.decode("utf-8", errors="replace").strip().splitlines()[0]
 
 
 def probe(path):
@@ -371,7 +387,7 @@ def process(folder, job, report):
     video = folder / "original.mp4"
     if not video.exists():
         if job.get("url"):
-            report("prepare", 0, name=download(job["url"], folder))
+            download(job["url"], folder)
         source = next(p for p in folder.glob("source*") if p.suffix != ".part")
         normalize(source, video)
         source.unlink()
