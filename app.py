@@ -9,6 +9,7 @@ import time
 import traceback
 import uuid
 import webbrowser
+from typing import Annotated
 from pathlib import Path
 
 import uvicorn
@@ -17,7 +18,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.requests import ClientDisconnect
 
-from live import listen
+from live import listen, program_name, programs
 from pipeline import LANGUAGES, ROOT, UserError, check_tools, list_link, process, save
 
 PORT = 8765
@@ -29,7 +30,7 @@ jobs: dict[str, dict] = {}
 todo: queue.Queue[str] = queue.Queue()
 saving = threading.Lock()  # o worker e a tela Organizar podem gravar o mesmo job.json
 gpu = threading.Lock()  # a placa de vídeo é uma só: tradução de vídeos e legenda ao vivo se revezam
-live = {"on": False, "status": "", "error": "", "target": "", "lines": []}  # só na memória, nunca no disco
+live = {"on": False, "status": "", "error": "", "target": "", "program": "", "lines": []}  # só na memória, nunca no disco
 live_stop = threading.Event()
 
 
@@ -223,9 +224,9 @@ def get_file(video_id: str, file: str, download: bool = False):
     return FileResponse(path, filename=name)
 
 
-def run_live(target):
+def run_live(target, pid):
     try:
-        listen(target, live_stop, live)
+        listen(target, pid, live_stop, live)
     except UserError as e:
         live["error"] = str(e)
     except Exception as e:
@@ -242,9 +243,18 @@ def live_state(response: Response):
     return live
 
 
+@app.get("/api/live/programs")
+def live_programs():
+    try:
+        found = programs()
+    except OSError:  # sem saída de som ligada
+        found = {}
+    return sorted(({"pid": pid, "name": name} for pid, name in found.items()), key=lambda p: p["name"].lower())
+
+
 @app.post("/api/live")
-def live_start(target: str = Body(embed=True)):
-    if target not in LANGUAGES:
+def live_start(target: Annotated[str, Body()], pid: Annotated[int, Body()] = 0):  # pid 0: todo o som
+    if target not in LANGUAGES or pid < 0:
         raise HTTPException(422)
     if live["on"]:
         raise HTTPException(409, "A legenda ao vivo ainda está desligando. Espere um instante e tente de novo.")
@@ -257,8 +267,8 @@ def live_start(target: str = Body(embed=True)):
         gpu.release()
         raise HTTPException(422, str(e))
     live_stop.clear()
-    live.update(on=True, status="loading", error="", target=target, lines=[])
-    threading.Thread(target=run_live, args=(target,), daemon=True).start()
+    live.update(on=True, status="loading", error="", target=target, program=program_name(pid) if pid else "", lines=[])
+    threading.Thread(target=run_live, args=(target, pid), daemon=True).start()
 
 
 @app.delete("/api/live")

@@ -1,13 +1,15 @@
-"""Legenda ao vivo: ouve o som que sai do computador, entende a fala em pedaços curtos e traduz.
+"""Legenda ao vivo: ouve o som de um programa (ou de todos), entende a fala em pedaços curtos e traduz.
 
 Tudo fica na memória: nenhum áudio, vídeo ou texto é gravado no disco.
 """
 import ctypes
+import os
 import queue
 import struct
 import threading
 import time
 import uuid
+from pathlib import Path
 
 import numpy as np
 
@@ -29,55 +31,157 @@ def com(obj, index, *args):
     return ctypes.CFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p)(method)(obj, *args)
 
 
-def loopback(stop):
-    """Entrega o som que está saindo na saída de som padrão (WASAPI loopback), em mono 16 kHz, a cada 0,1 s.
+def guid(text):
+    return ctypes.create_string_buffer(uuid.UUID(text).bytes_le, 16)
 
-    É o mesmo recurso que a Legenda ao Vivo do Windows usa: só escuta, não grava nem baixa nada.
+
+IAUDIOCLIENT = "1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"
+
+
+class Blob(ctypes.Structure):  # PROPVARIANT do tipo VT_BLOB
+    _fields_ = [("vt", ctypes.c_ushort), ("reserved", ctypes.c_ushort * 3), ("size", ctypes.c_ulong),
+                ("data", ctypes.c_void_p)]
+
+
+def when_ready(done):
+    """Objeto COM mínimo que o Windows chama quando a captura fica pronta (IActivateAudioInterfaceCompletionHandler).
+
+    Devolve (objeto, o que precisa continuar existindo enquanto o Windows pode chamá-lo).
     """
-    ole32 = ctypes.oledll.ole32
-    guid = lambda text: ctypes.create_string_buffer(uuid.UUID(text).bytes_le, 16)
-    enumerator, device, client, capture, mix = (ctypes.c_void_p() for _ in range(5))
+    known = {uuid.UUID(i).bytes_le for i in ("00000000-0000-0000-C000-000000000046",  # IUnknown
+                                              "41D949AB-9862-444A-80F6-C261334DA5EB",  # o próprio aviso
+                                              "94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90")}  # IAgileObject: qualquer thread
+
+    def query(this, iid, out):
+        out[0] = this if ctypes.string_at(iid, 16) in known else None
+        return 0 if out[0] else -2147467262  # E_NOINTERFACE
+
+    count = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(lambda this: 1)  # objeto fixo: não conta referências
+    methods = (ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(query),
+               count, count,
+               ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p)(lambda this, op: done.set() or 0))
+    table = (ctypes.c_void_p * 4)(*[ctypes.cast(m, ctypes.c_void_p) for m in methods])
+    obj = ctypes.c_void_p(ctypes.addressof(table))  # um objeto COM começa com o endereço da tabela de métodos
+    return ctypes.byref(obj), (methods, table, obj)
+
+
+def speakers():
+    """A saída de som padrão do Windows (IMMDevice). Quem chama solta com com(objeto, 2)."""
+    enumerator, device = ctypes.c_void_p(), ctypes.c_void_p()
+    ctypes.oledll.ole32.CoCreateInstance(guid("BCDE0395-E52F-467C-8E3D-C4579291692E"), None, 23,  # MMDeviceEnumerator
+                                         guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), ctypes.byref(enumerator))
+    try:
+        com(enumerator, 4, 0, 0, ctypes.byref(device))  # GetDefaultAudioEndpoint(saída, padrão)
+    finally:
+        com(enumerator, 2)
+    return device
+
+
+def program_name(pid):
+    """Nome que o Windows mostra para o programa (ex.: Microsoft Edge); sem ele, o nome do .exe."""
+    kernel32, version = ctypes.windll.kernel32, ctypes.windll.version
+    process = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    path, size = ctypes.create_unicode_buffer(1024), ctypes.c_uint32(1024)
+    found = process and kernel32.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(size))
+    if process:
+        kernel32.CloseHandle(process)
+    if not found:
+        return f"Programa {pid}"
+    info = ctypes.create_string_buffer(version.GetFileVersionInfoSizeW(path.value, None) or 1)
+    value, length = ctypes.c_void_p(), ctypes.c_uint()
+    if (version.GetFileVersionInfoW(path.value, 0, len(info), info)
+            and version.VerQueryValueW(info, r"\VarFileInfo\Translation", ctypes.byref(value), ctypes.byref(length))
+            and length.value >= 4):
+        language = "%04x%04x" % struct.unpack("<HH", ctypes.string_at(value, 4))
+        if version.VerQueryValueW(info, rf"\StringFileInfo\{language}\FileDescription", ctypes.byref(value),
+                                  ctypes.byref(length)) and length.value > 1:
+            return ctypes.wstring_at(value).strip()
+    return Path(path.value).stem
+
+
+def programs():
+    """Programas com som aberto na saída de som padrão, mesmo pausados: {pid: nome}."""
+    ctypes.oledll.ole32.CoInitializeEx(None, 0)
+    device, manager, sessions = speakers(), ctypes.c_void_p(), ctypes.c_void_p()
+    found, count = {}, ctypes.c_int()
+    try:
+        com(device, 3, guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), 23, None, ctypes.byref(manager))  # sessões
+        com(manager, 5, ctypes.byref(sessions))  # GetSessionEnumerator
+        com(sessions, 3, ctypes.byref(count))
+        for i in range(count.value):
+            session, details, pid, state = ctypes.c_void_p(), ctypes.c_void_p(), ctypes.c_uint32(), ctypes.c_int()
+            com(sessions, 4, i, ctypes.byref(session))
+            com(session, 0, guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), ctypes.byref(details))  # IAudioSessionControl2
+            com(details, 14, ctypes.byref(pid))
+            com(details, 3, ctypes.byref(state))
+            if pid.value not in (0, os.getpid()) and state.value != 2:  # 0: sons do sistema; 2: sessão encerrada
+                found[pid.value] = program_name(pid.value)
+            com(details, 2), com(session, 2)
+    finally:
+        for obj in (sessions, manager, device):
+            if obj:
+                com(obj, 2)
+        ctypes.windll.ole32.CoUninitialize()
+    return found
+
+
+def loopback(pid, stop):
+    """Entrega o som do programa pid (com os processos que ele abriu) ou, com pid 0, tudo o que sai no alto-falante.
+
+    Mono 16 kHz, a cada 0,1 s. É o mesmo recurso da Legenda ao Vivo do Windows: só escuta, não grava nem baixa nada.
+    """
+    ole32, kernel32 = ctypes.oledll.ole32, ctypes.windll.kernel32
+    client, capture, operation, source = (ctypes.c_void_p() for _ in range(4))
+    ready = kernel32.CreateEventW(None, False, False, None)  # o Windows avisa a cada pacote de som
     ole32.CoInitializeEx(None, 0)
     try:
-        ole32.CoCreateInstance(guid("BCDE0395-E52F-467C-8E3D-C4579291692E"), None, 23,  # MMDeviceEnumerator
-                               guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), ctypes.byref(enumerator))
-        com(enumerator, 4, 0, 0, ctypes.byref(device))  # GetDefaultAudioEndpoint(saída, padrão)
-        com(device, 3, guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), 23, None, ctypes.byref(client))  # IAudioClient
-        com(client, 8, ctypes.byref(mix))  # GetMixFormat
-        _, channels, rate, _, _, bits, _ = struct.unpack("<HHIIHHH", ctypes.string_at(mix, 18))
-        if bits != 32:  # o Windows mistura o som em float de 32 bits; outro formato não é esperado
-            raise UserError("A saída de som usa um formato que a legenda ao vivo não sabe ler.")
-        # modo compartilhado, AUDCLNT_STREAMFLAGS_LOOPBACK, 1 s de espaço
-        com(client, 3, 0, 0x20000, ctypes.c_longlong(10_000_000), ctypes.c_longlong(0), mix, None)
+        if pid:  # captura por programa (process loopback, Windows 11)
+            done = threading.Event()
+            handler, keep = when_ready(done)
+            params = ctypes.create_string_buffer(struct.pack("<III", 1, pid, 0), 12)  # PROCESS_LOOPBACK, incluir
+            blob = Blob(vt=65, size=12, data=ctypes.cast(params, ctypes.c_void_p))
+            ctypes.oledll.mmdevapi.ActivateAudioInterfaceAsync("VAD\\Process_Loopback", guid(IAUDIOCLIENT),
+                                                               ctypes.byref(blob), handler, ctypes.byref(operation))
+            if not done.wait(10):
+                raise OSError("o Windows não liberou a captura de som")
+            result = ctypes.c_long()
+            com(operation, 3, ctypes.byref(result), ctypes.byref(source))  # GetActivateResult
+            if result.value < 0:
+                raise OSError(result.value, "captura de som recusada")
+            com(source, 0, guid(IAUDIOCLIENT), ctypes.byref(client))  # QueryInterface
+        else:  # tudo o que sai na saída de som padrão
+            source = speakers()
+            com(source, 3, guid(IAUDIOCLIENT), 23, None, ctypes.byref(client))  # Activate
+        # o Windows já entrega em float mono 16 kHz (AUTOCONVERTPCM e SRC_DEFAULT_QUALITY), avisando por evento:
+        # a captura por programa guarda só uns 30 ms, então esperar sem aviso perde som
+        wanted = ctypes.create_string_buffer(struct.pack("<HHIIHHH", 3, 1, RATE, RATE * 4, 4, 32, 0), 18)
+        com(client, 3, 0, ctypes.c_uint32(0x88060000), ctypes.c_longlong(0), ctypes.c_longlong(0), wanted, None)
+        com(client, 13, ctypes.c_void_p(ready))  # SetEventHandle
         com(client, 14, guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), ctypes.byref(capture))  # IAudioCaptureClient
         com(client, 10)  # Start
         frames, data, flags = ctypes.c_uint32(), ctypes.c_void_p(), ctypes.c_uint32()
         while not stop.is_set():
-            time.sleep(0.1)
-            blocks = []
-            while True:
-                com(capture, 5, ctypes.byref(frames))  # GetNextPacketSize
-                if not frames.value:
-                    break
-                com(capture, 3, ctypes.byref(data), ctypes.byref(frames), ctypes.byref(flags), None, None)  # GetBuffer
-                if flags.value & 2:  # AUDCLNT_BUFFERFLAGS_SILENT
-                    blocks.append(np.zeros(frames.value, np.float32))
-                else:
-                    sound = np.frombuffer(ctypes.string_at(data, frames.value * channels * 4), np.float32)
-                    blocks.append(sound.reshape(-1, channels).mean(1))
-                com(capture, 4, frames)  # ReleaseBuffer
+            blocks, until = [], time.monotonic() + 0.1
+            while time.monotonic() < until and kernel32.WaitForSingleObject(ready, 100) == 0:
+                while True:
+                    com(capture, 5, ctypes.byref(frames))  # GetNextPacketSize
+                    if not frames.value:
+                        break
+                    com(capture, 3, ctypes.byref(data), ctypes.byref(frames), ctypes.byref(flags), None, None)  # GetBuffer
+                    silent = flags.value & 2  # AUDCLNT_BUFFERFLAGS_SILENT
+                    blocks.append(np.zeros(frames.value, np.float32) if silent else
+                                  np.frombuffer(ctypes.string_at(data, frames.value * 4), np.float32))
+                    com(capture, 4, frames)  # ReleaseBuffer
             # sem nada tocando, o Windows não manda nada; o silêncio entra para o corte da fala continuar funcionando
-            sound = np.concatenate(blocks) if blocks else np.zeros(rate // 10, np.float32)
-            yield np.interp(np.arange(0, len(sound), rate / RATE), np.arange(len(sound)), sound).astype(np.float32)
+            yield np.concatenate(blocks) if blocks else np.zeros(RATE // 10, np.float32)
     except OSError as e:
-        raise UserError("Não foi possível ouvir o som do computador. Confira se há um alto-falante ou fone ligado. "
-                        "Se trocou a saída de som, ligue a legenda de novo.") from e
+        raise UserError("Não foi possível ouvir o som. Confira se o programa escolhido ainda está aberto "
+                        "e ligue a legenda de novo. A legenda ao vivo precisa do Windows 11.") from e
     finally:
-        for obj in (capture, client, device, enumerator):  # Release; soltar o IAudioClient para a captura
+        for obj in (capture, client, source, operation):  # Release
             if obj:
                 com(obj, 2)
-        if mix:
-            ctypes.windll.ole32.CoTaskMemFree(mix)
+        kernel32.CloseHandle(ready)
         ctypes.windll.ole32.CoUninitialize()  # não devolve código de erro, então não passa pelo oledll
 
 
@@ -129,8 +233,8 @@ def load_whisper():
             print("GPU indisponível, usando o processador (mais lento):", e)
 
 
-def listen(target, stop, state):
-    """Legenda o som do computador até stop ser acionado. Atualiza state["status"] e state["lines"]."""
+def listen(target, pid, stop, state):
+    """Legenda o som do programa pid (0: todos) até stop ser acionado. Atualiza state["status"] e state["lines"]."""
     from faster_whisper.vad import VadOptions, get_speech_timestamps
 
     model = load_whisper()
@@ -139,7 +243,7 @@ def listen(target, stop, state):
 
     def hear():  # roda à parte, para o som não se perder enquanto a fala anterior é traduzida
         try:
-            for block in loopback(stop):
+            for block in loopback(pid, stop):
                 sound.put(block)
             sound.put(None)
         except Exception as e:  # o erro aparece pela linha principal

@@ -128,9 +128,21 @@ def test_live_joins_a_piece_that_stops_mid_sentence_with_the_next():
     assert join("", "") == ("", "")
 
 
+def test_live_names_the_program_it_listens_to():
+    import os
+    from live import program_name
+    assert program_name(os.getpid()) == "Python"  # a descrição do .exe, como o Windows mostra
+    assert program_name(999999) == "Programa 999999"  # nenhum processo tem número ímpar
+
+
 def test_live_mode_is_refused_while_a_video_uses_the_gpu():
     import app
     from fastapi import HTTPException
+    try:
+        app.live_start("pt", -1)
+        raise AssertionError("aceitou programa inválido")
+    except HTTPException as e:
+        assert e.status_code == 422
     with app.gpu:  # o worker segura a placa enquanto traduz um vídeo
         try:
             app.live_start("pt")
