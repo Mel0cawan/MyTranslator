@@ -8,7 +8,7 @@
 <style>
 :root {
   --lousa: #1f4a3d; --lousa-funda: #163a2f; --giz: #f4f7f2; --giz-apagado: #b5cabf; --amarelo: #ffd85a;
-  --parede: #e8eeeb; --folha: #fbfcfb; --tinta: #14251e; --tinta-fraca: #52665d; --linha: #c9d5cf; --erro: #a5301f;
+  --parede: #e8eeeb; --folha: #fbfcfb; --tinta: #14251e; --tinta-fraca: #52665d; --linha: #c9d5cf; --erro: #a5301f; --erro-na-lousa: #ffb9ab;
   --titulo: Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif;
   --texto: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 }
@@ -18,12 +18,12 @@ body { display: grid; grid-template-columns: 300px 1fr; min-height: 100vh; backg
 button, input, select { font: inherit; color: inherit; }
 button, a, label { cursor: pointer; }
 :focus-visible { outline: 3px solid var(--amarelo); outline-offset: 2px; box-shadow: 0 0 0 6px var(--lousa-funda); }
-h1, h2 { font-family: var(--titulo); font-weight: 600; line-height: 1.15; overflow-wrap: anywhere; }
+h1, h2, h3 { font-family: var(--titulo); font-weight: 600; line-height: 1.15; overflow-wrap: anywhere; }
 
-/* lista de aulas */
+/* lista lateral: playlists e vídeos */
 aside { display: flex; flex-direction: column; gap: 20px; padding: 24px 16px; background: var(--folha); border-right: 1px solid var(--linha); height: 100vh; position: sticky; top: 0; }
 aside h1 { font-size: 22px; padding: 0 12px; }
-#new { margin: 0 12px; }
+.start { display: grid; gap: 8px; margin: 0 12px; }
 #list { overflow-y: auto; display: grid; gap: 14px; align-content: start; }
 #list summary { padding: 4px 12px; font: 600 15px/1.3 var(--titulo); overflow-wrap: anywhere; }
 #list summary small { font: 13px var(--texto); color: var(--tinta-fraca); }
@@ -37,9 +37,9 @@ aside h1 { font-size: 22px; padding: 0 12px; }
 #list .state { font-size: 13px; color: var(--tinta-fraca); }
 #list [aria-current=true] .state { color: var(--giz-apagado); }
 #list .state.error { color: var(--erro); }
-#list [aria-current=true] .state.error { color: #ffb9ab; }
-#list .organize { width: auto; padding: 4px 12px; font-size: 13px; color: var(--tinta-fraca); text-decoration: underline; text-underline-offset: 3px; }
-#list .organize:hover { background: none; color: var(--tinta); }
+#list [aria-current=true] .state.error { color: var(--erro-na-lousa); }
+#list .edit { width: auto; padding: 4px 12px; font-size: 13px; color: var(--tinta-fraca); text-decoration: underline; text-underline-offset: 3px; }
+#list .edit:hover { background: none; color: var(--tinta); }
 
 main { padding: 32px clamp(20px, 4vw, 56px) 48px; min-width: 0; }
 main > section { max-width: 1080px; margin: 0 auto; display: grid; gap: 20px; }
@@ -47,10 +47,21 @@ main h2 { font-size: 28px; }
 
 .primary { background: var(--amarelo); color: var(--tinta); border: 0; border-radius: 8px; padding: 10px 18px; font-family: var(--titulo); font-weight: 600; font-size: 16px; text-decoration: none; }
 .primary:hover { background: #ffcb2b; }
+.primary:disabled { opacity: .6; cursor: progress; }
+.ghost { background: none; border: 2px solid currentColor; border-radius: 8px; padding: 8px 16px; font-family: var(--titulo); font-size: 16px; }
+.ghost:hover { border-color: var(--amarelo); }
 .plain { background: none; border: 0; padding: 10px 6px; text-decoration: underline; text-underline-offset: 3px; color: inherit; }
+.icon { width: 40px; height: 38px; background: none; color: var(--giz); border: 2px solid var(--giz-apagado); border-radius: 8px; }
+.icon:hover { color: var(--amarelo); border-color: var(--amarelo); }
 
 /* a lousa: onde tudo acontece */
 .board { background: var(--lousa); color: var(--giz); border-radius: 12px; }
+.board input:not([type=radio]), .board select { background: var(--lousa-funda); color: var(--giz); border: 0; border-radius: 8px; padding: 8px 12px; min-width: 0; }
+.board input::placeholder { color: var(--giz-apagado); }
+.field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; color: var(--giz-apagado); }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 40px; }
+.notice { white-space: pre-line; overflow-wrap: anywhere; }
+.notice:empty { display: none; }
 
 /* escolha com risco de giz embaixo do item ativo */
 fieldset { border: 0; padding: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 18px; min-width: 0; }
@@ -62,24 +73,27 @@ legend { float: left; padding: 0; color: var(--giz-apagado); }
 .choice:hover { color: var(--amarelo); }
 .choice:has(:focus-visible) { outline: 2px solid var(--amarelo); outline-offset: 4px; border-radius: 4px; }
 
-/* novo vídeo */
-#options { padding: 20px 28px; display: flex; flex-wrap: wrap; gap: 12px 48px; align-items: center; }
-#options label.field { display: flex; align-items: center; gap: 18px; color: var(--giz-apagado); }
-#course { background: var(--lousa-funda); color: var(--giz); border: 0; border-radius: 8px; padding: 8px 12px; width: 15em; }
-#course::placeholder, #course-name::placeholder { color: var(--giz-apagado); }
-#target { background: var(--lousa-funda); color: var(--giz); border: 0; border-radius: 8px; padding: 8px 12px; font-family: var(--titulo); font-size: 18px; }
-#drop { display: grid; justify-items: center; align-content: center; gap: 10px; min-height: 300px; margin: 0 28px; padding: 32px; text-align: center; border: 3px dashed var(--giz-apagado); border-radius: 10px; }
-#drop.over { border-color: var(--amarelo); background: var(--lousa-funda); }
-#drop strong { font: 600 clamp(24px, 3vw, 34px)/1.15 var(--titulo); }
-#drop p { color: var(--giz-apagado); margin-bottom: 10px; }
-#drop:has(:focus-visible) { border-color: var(--amarelo); }
-#link { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; padding: 20px 28px 28px; }
-#link textarea { flex: 1 1 260px; field-sizing: content; min-height: 44px; max-height: 220px; resize: none; background: var(--lousa-funda); border: 0; border-radius: 8px; padding: 10px 14px; color: var(--giz); font: inherit; }
-#link textarea::placeholder { color: var(--giz-apagado); }
-#link button { background: none; border: 2px solid var(--giz); color: var(--giz); border-radius: 8px; padding: 8px 16px; font-family: var(--titulo); font-size: 16px; }
-#link button:hover { border-color: var(--amarelo); color: var(--amarelo); }
-#notice { padding: 0 28px 20px; min-height: 0; white-space: pre-line; overflow-wrap: anywhere; }
-#notice:empty { display: none; }
+/* traduzir vídeos e nova playlist: três passos em ordem */
+#add { padding: 28px clamp(20px, 3vw, 36px); display: grid; gap: 28px; }
+#add.over { outline: 3px dashed var(--amarelo); outline-offset: -12px; }
+#add-steps { list-style: none; padding: 0; display: grid; gap: 30px; counter-reset: passo; }
+#add-steps > li { display: grid; grid-template-columns: 2.2rem 1fr; gap: 12px; counter-increment: passo; }
+#add-steps > li::before { content: counter(passo); font: 600 30px/1 var(--titulo); color: var(--amarelo); }
+#add-steps > li > div { display: grid; gap: 14px; min-width: 0; }
+#add h3 { font-size: 19px; }
+#playlist, #target, #playlist-name { font-family: var(--titulo); font-size: 18px; }
+#playlist-name { flex: 0 1 22em; }
+#items { list-style: none; padding: 0; display: grid; gap: 8px; counter-reset: video; }
+#items li { display: grid; grid-template-columns: 1.6em 1fr 40px; gap: 4px 10px; align-items: center; counter-increment: video; }
+#items li::before { content: counter(video); text-align: right; font-family: var(--titulo); color: var(--giz-apagado); }
+#items .file { padding: 7px 12px; border: 2px dashed var(--giz-apagado); border-radius: 8px; overflow-wrap: anywhere; }
+#items .error { grid-column: 2 / -1; color: var(--erro-na-lousa); overflow-wrap: anywhere; }
+#items .error:empty { display: none; }
+#items li:last-child .icon { visibility: hidden; }  /* a última linha fica vazia, esperando o próximo link */
+.hint, .help { color: var(--giz-apagado); }
+.help { max-width: 65ch; }
+#list .empty { padding: 4px 12px; color: var(--tinta-fraca); }
+#add-submit { justify-self: start; font-size: 18px; padding: 12px 22px; }
 
 /* andamento */
 #work { padding: 36px clamp(20px, 4vw, 44px); display: grid; gap: 28px; }
@@ -98,26 +112,28 @@ video::cue { background: rgb(0 0 0 / .78); color: #fff; }
 #controls { border-radius: 0 0 12px 12px; padding: 14px 24px 12px; display: flex; flex-wrap: wrap; gap: 6px 56px; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
 .actions .delete { margin-left: auto; color: var(--erro); }
+.board .actions .delete { color: var(--erro-na-lousa); }
 
-/* organizar curso */
+/* editar playlist */
 #organize { padding: 24px 28px 28px; display: grid; gap: 22px; }
-#organize input, #organize select { background: var(--lousa-funda); color: var(--giz); border: 0; border-radius: 8px; padding: 8px 12px; min-width: 0; }
-#organize .field { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; color: var(--giz-apagado); }
 #course-name { flex: 0 1 30em; font-family: var(--titulo); font-size: 18px; }
-#lessons { list-style: none; padding: 0; display: grid; gap: 8px; counter-reset: aula; }
-#lessons li { display: grid; grid-template-columns: 2em 1fr minmax(8em, 14em) auto auto; gap: 8px; align-items: center; counter-increment: aula; }
-#lessons li::before { content: counter(aula); text-align: right; font-family: var(--titulo); color: var(--giz-apagado); }
-#lessons button { width: 40px; height: 38px; background: none; color: var(--giz); border: 2px solid var(--giz-apagado); border-radius: 8px; }
-#lessons button:hover { color: var(--amarelo); border-color: var(--amarelo); }
-#organize .plain { color: var(--giz); }
-#organize-notice:empty { display: none; }
+#lessons { list-style: none; padding: 0; display: grid; gap: 8px; counter-reset: video; }
+#lessons li { display: grid; grid-template-columns: 1.6em 1fr minmax(8em, 15em) auto auto; gap: 8px; align-items: center; counter-increment: video; }
+#lessons li::before { content: counter(video); text-align: right; font-family: var(--titulo); color: var(--giz-apagado); }
+
+/* confirmação de exclusão */
+dialog { margin: auto; max-width: min(460px, 92vw); border: 0; border-radius: 12px; padding: 28px; background: var(--folha); color: var(--tinta); }
+dialog::backdrop { background: rgb(20 37 30 / .55); }
+dialog form { display: grid; gap: 12px; }
+dialog p { color: var(--tinta-fraca); margin-bottom: 8px; }
+dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius: 8px; padding: 10px 18px; font-family: var(--titulo); font-size: 16px; }
 
 @media (max-width: 800px) {
   body { grid-template-columns: 1fr; }
   aside { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--linha); padding: 16px 8px; gap: 12px; }
   #list { max-height: 180px; }
   #steps { grid-template-columns: 1fr; }
-  #lessons li { grid-template-columns: 2em 1fr auto auto; }
+  #lessons li { grid-template-columns: 1.6em 1fr auto auto; }
   #lessons select { grid-column: 2 / -1; grid-row: 2; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
@@ -126,45 +142,62 @@ video::cue { background: rgb(0 0 0 / .78); color: #fff; }
 <body>
 <aside>
   <h1>MyTranslator</h1>
-  <button id="new" class="primary">Traduzir vídeo</button>
-  <nav id="list" aria-label="Seus cursos"></nav>
+  <div class="start">
+    <button id="new" class="primary">Traduzir vídeos</button>
+    <button id="create" class="ghost">Nova playlist</button>
+  </div>
+  <nav id="list" aria-label="Suas playlists"></nav>
 </aside>
 
 <main>
   <section id="page-new">
-    <h2>Qual aula você quer entender?</h2>
-    <div class="board">
-      <div id="options">
-        <label class="field">Traduzir para <select id="target"></select></label>
-        <fieldset id="voice"><legend>Voz</legend></fieldset>
-        <label class="field">Curso <input id="course" list="courses" placeholder="Sem curso" autocomplete="off" maxlength="200"></label>
-        <datalist id="courses"></datalist>
-      </div>
-      <div id="drop">
-        <strong>Arraste os vídeos para cá</strong>
-        <p>Pode soltar o curso inteiro. As aulas são traduzidas uma por vez.</p>
-        <button id="pick" class="primary">Escolher arquivos</button>
-        <input id="files" type="file" accept="video/*,.mkv,.avi,.ts,.flv" multiple hidden>
-      </div>
-      <form id="link">
-        <label for="url">Ou cole links</label>
-        <textarea id="url" required rows="1" placeholder="Um link por linha. Vários links viram um curso, na ordem em que foram colados." autocomplete="off" spellcheck="false"></textarea>
-        <button>Traduzir links</button>
-      </form>
-      <p id="notice" role="status"></p>
-    </div>
+    <h2 id="new-title">Traduzir vídeos</h2>
+    <form id="add" class="board">
+      <ol id="add-steps">
+        <li><div>
+          <h3>Playlist</h3>
+          <p class="help">Escolha onde os vídeos vão ficar. Para começar uma playlist, escolha "Nova playlist…" e dê um nome.</p>
+          <div class="row">
+            <select id="playlist" aria-label="Playlist"></select>
+            <input id="playlist-name" placeholder="Nome da nova playlist" aria-label="Nome da nova playlist" maxlength="200" autocomplete="off" hidden>
+          </div>
+        </div></li>
+        <li><div>
+          <h3>Idioma e voz</h3>
+          <p class="help">O idioma original de cada vídeo é descoberto sozinho. Escolha só para qual idioma traduzir.</p>
+          <div class="row">
+            <label class="field">Traduzir para <select id="target"></select></label>
+            <fieldset id="voice"><legend>Voz</legend></fieldset>
+          </div>
+        </div></li>
+        <li><div>
+          <h3>Vídeos, na ordem em que vão aparecer</h3>
+          <p class="help">Cole um link por linha, ou arraste arquivos. O link de uma playlist do YouTube traz todos os vídeos dela. A tradução segue esta ordem, um vídeo por vez.</p>
+          <ol id="items"></ol>
+          <div class="row">
+            <button type="button" id="pick" class="ghost">Escolher arquivos</button>
+            <span class="hint">ou arraste arquivos para esta tela</span>
+          </div>
+          <input id="files" type="file" accept="video/*,.mkv,.avi,.ts,.flv" multiple hidden>
+        </div></li>
+      </ol>
+      <p id="notice" class="notice" role="status"></p>
+      <button id="add-submit" class="primary">Traduzir</button>
+    </form>
   </section>
 
-  <section id="page-course" hidden>
-    <h2>Organizar curso</h2>
+  <section id="page-playlist" hidden>
+    <h2 id="playlist-title">Editar playlist</h2>
     <form id="organize" class="board">
-      <label class="field">Nome do curso <input id="course-name" placeholder="Sem curso" autocomplete="off" maxlength="200"></label>
+      <label class="field">Nome da playlist <input id="course-name" autocomplete="off" maxlength="200"></label>
+      <p class="help">Renomeie os vídeos, use ↑ e ↓ para mudar a ordem e escolha outra playlist para mover um vídeo. Nada muda até você salvar.</p>
       <ol id="lessons"></ol>
-      <p id="organize-notice" role="status"></p>
+      <p id="organize-notice" class="notice" role="status"></p>
       <div class="actions">
-        <button class="primary">Salvar</button>
-        <button type="button" id="add-to-course" class="plain">Adicionar aulas a este curso</button>
+        <button class="primary">Salvar alterações</button>
+        <button type="button" id="add-to-playlist" class="ghost">Adicionar vídeos</button>
         <button type="button" id="cancel-organize" class="plain">Cancelar</button>
+        <button type="button" id="delete-playlist" class="plain delete">Excluir playlist</button>
       </div>
     </form>
   </section>
@@ -196,12 +229,32 @@ video::cue { background: rgb(0 0 0 / .78); color: #fff; }
   </section>
 </main>
 
+<dialog id="confirm-delete" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <h3 id="confirm-title"></h3>
+    <p id="confirm-text"></p>
+    <button value="keep" class="ghost">Manter os vídeos em "Sem playlist"</button>
+    <button value="all" class="danger">Excluir os vídeos também</button>
+    <button value="" class="plain">Cancelar</button>
+  </form>
+</dialog>
+
 <script>
 const $ = s => document.querySelector(s);
 const STEPS = { prepare: "Preparar o vídeo", transcribe: "Entender a fala", translate: "Traduzir", speak: "Gravar a voz", assemble: "Montar o vídeo" };
-let videos = [], languages = {}, selected = null, playing = null, editing = null, timer;
-const closed = new Set();  // cursos recolhidos na lista lateral
+// o que cada etapa faz, para quem acompanha entender o processo
+const DOING = {
+  prepare: "Baixando ou copiando o vídeo e deixando-o pronto para o player.",
+  transcribe: "Ouvindo o vídeo e transformando a fala em texto, com o momento de cada frase.",
+  translate: "Traduzindo frase por frase, lembrando das anteriores para manter os termos iguais.",
+  speak: "Gravando a voz artificial de cada frase traduzida.",
+  assemble: "Encaixando cada fala no tempo da original, abaixando o som original e juntando a legenda.",
+};
+const NEW = "\n";  // valor da opção "Nova playlist…"; nenhum nome de playlist tem quebra de linha
+let videos = [], languages = {}, selected = null, playing = null, editing = null, playlistNames = null, timer;
+const closed = new Set();  // playlists recolhidas na lista lateral
 const byName = new Intl.Collator("pt-BR", { numeric: true });  // "Aula 2" antes de "Aula 10"
+const json = body => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
@@ -248,24 +301,27 @@ function stateText(v) {
   return `${STEPS[v.step]}, ${Math.round(v.progress * 100)}%`;
 }
 
+const count = n => n === 1 ? "1 vídeo" : `${n} vídeos`;
+
 function render() {
   const focused = document.activeElement?.id;
-  const courses = Map.groupBy(videos, v => v.course);  // o servidor já manda agrupado e em ordem
-  $("#list").replaceChildren(...[...courses].map(([course, lessons]) => el("details",
-    { open: !closed.has(course), ontoggle: e => e.target.open ? closed.delete(course) : closed.add(course) },
-    el("summary", {}, course || "Sem curso", " ", el("small", {}, lessons.length === 1 ? "1 aula" : `${lessons.length} aulas`)),
-    el("ul", {}, ...lessons.map(v => {
+  const playlists = Map.groupBy(videos, v => v.course);  // o servidor já manda agrupado e em ordem
+  if (!videos.length) $("#list").replaceChildren(el("p", { className: "empty" }, "Seus vídeos e playlists aparecem aqui."));
+  else $("#list").replaceChildren(...[...playlists].map(([name, items]) => el("details",
+    { open: !closed.has(name), ontoggle: e => e.target.open ? closed.delete(name) : closed.add(name) },
+    el("summary", {}, name || "Sem playlist", " ", el("small", {}, count(items.length))),
+    el("ul", {}, ...items.map(v => {
       const button = el("button", { id: "v" + v.id, title: v.name, onclick: () => select(v.id) },
         el("span", {}, v.name), el("span", { className: "state " + v.status }, stateText(v)));
       button.setAttribute("aria-current", v.id === selected);
       return el("li", {}, button);
     })),
-    el("button", { className: "organize", onclick: () => organize(course) }, "Organizar curso"))));
+    el("button", { className: "edit", onclick: () => organize(name) }, name ? "Editar playlist" : "Organizar"))));
   if (focused?.startsWith("v")) document.getElementById(focused)?.focus();
-  $("#courses").replaceChildren(...[...courses.keys()].filter(Boolean).map(c => el("option", { value: c })));
+  fillPlaylists([...playlists.keys()].filter(Boolean));
 
   const v = videos.find(v => v.id === selected);
-  $("#page-course").hidden = editing === null;
+  $("#page-playlist").hidden = editing === null;
   $("#page-new").hidden = !!v || editing !== null;
   $("#page-work").hidden = !v || v.status === "ready";
   $("#page-play").hidden = v?.status !== "ready";
@@ -286,7 +342,7 @@ function work(v) {
   }));
   const message = v.status === "error" ? v.error
     : v.status === "queued" ? "Na fila. Começa assim que o vídeo anterior terminar."
-    : `Traduzindo para ${languages[v.target].toLowerCase()}. Você pode adicionar outras aulas enquanto espera.`;
+    : `${DOING[v.step]} Você pode adicionar outros vídeos enquanto espera.`;
   if ($("#status").textContent !== message) $("#status").textContent = message;
   $("#retry").hidden = v.status !== "error";
   $("#page-work .delete").textContent = v.status === "error" ? "Excluir vídeo" : "Cancelar tradução";
@@ -343,20 +399,143 @@ function select(id) {
   render();
 }
 
-// monta a tela uma vez; a lista lateral continua atualizando sem apagar o que está sendo digitado
-function organize(course) {
+// ---------- traduzir vídeos e nova playlist ----------
+
+// refaz o seletor só quando as playlists mudam, para não fechá-lo enquanto está aberto
+function fillPlaylists(names) {
+  if (playlistNames === names.join(NEW)) return;
+  playlistNames = names.join(NEW);
+  const box = $("#playlist"), current = box.value;
+  box.replaceChildren(el("option", { value: "" }, "Sem playlist"),
+    ...names.map(n => el("option", { value: n }, n)), el("option", { value: NEW }, "Nova playlist…"));
+  box.value = names.includes(current) || current === NEW ? current : "";
+}
+
+function playlistChanged() {
+  const isNew = $("#playlist").value === NEW;
+  $("#playlist-name").hidden = !isNew;
+  $("#new-title").textContent = isNew ? "Nova playlist" : "Traduzir vídeos";
+}
+
+function startAdding(playlist) {  // "" sem playlist, NEW para criar, ou o nome de uma existente
   select(null);
-  editing = course;
-  const others = [...new Set(videos.map(v => v.course))].filter(c => c !== course);
-  $("#course-name").value = course;
+  $("#playlist").value = playlist;
+  if (playlist === NEW) $("#playlist-name").value = "";  // não reaproveita o nome da última playlist criada
+  playlistChanged();
+  (playlist === NEW ? $("#playlist-name") : $("#items li:last-child input")).focus();
+}
+
+const filled = li => li.file || li.querySelector("input").value.trim();
+
+function itemRow(file, link = "") {
+  const li = el("li", {}, file
+    ? el("span", { className: "file" }, file.name)
+    : el("input", {
+        value: link, placeholder: "Cole o link de um vídeo ou de uma playlist", ariaLabel: "Link do vídeo", spellcheck: false,
+        oninput() { li.querySelector(".error").textContent = ""; tidy(); },
+        onkeydown(e) { if (e.key === "Enter") { e.preventDefault(); li.nextElementSibling?.querySelector("input")?.focus(); } },
+        onpaste(e) {  // vários links colados de uma vez viram várias linhas
+          const links = e.clipboardData.getData("text").split(/\s+/).filter(Boolean);
+          if (links.length < 2) return;
+          e.preventDefault();
+          this.value = links[0];
+          li.after(...links.slice(1).map(l => itemRow(null, l)));
+          tidy();
+        },
+      }),
+    el("button", { type: "button", className: "icon", ariaLabel: "Tirar da lista", onclick: () => { li.remove(); tidy(); } }, "×"),
+    el("small", { className: "error" }));
+  li.file = file;
+  return li;
+}
+
+function tidy() {  // deixa sempre uma linha vazia no fim e atualiza o botão
+  const items = $("#items"), last = items.lastElementChild;
+  if (!last || filled(last)) items.append(itemRow());
+  const n = [...items.children].filter(filled).length;
+  $("#add-submit").textContent = n ? `Traduzir ${count(n)}` : "Traduzir";
+}
+
+function addFiles(files) {
+  files.sort((a, b) => byName.compare(a.name, b.name));
+  $("#items").lastElementChild.before(...files.map(f => itemRow(f)));  // antes da linha vazia do fim
+  tidy();
+}
+
+$("#add").onsubmit = async e => {
+  e.preventDefault();
+  const isNew = $("#playlist").value === NEW, course = isNew ? $("#playlist-name").value.trim() : $("#playlist").value;
+  const notice = $("#notice"), button = $("#add-submit");
+  if (isNew && !course) {
+    notice.textContent = "Dê um nome para a playlist.";
+    return $("#playlist-name").focus();
+  }
+  const rows = [...$("#items").children].filter(filled);
+  if (!rows.length) {
+    notice.textContent = "Adicione pelo menos um link ou arquivo.";
+    return $("#items input").focus();
+  }
+  const options = { target: $("#target").value, voice: chosen("voice"), course };
+  let first, failed = 0;
+  button.disabled = true;
+  // um por vez, para a playlist e a fila seguirem a ordem da lista
+  for (const [n, li] of rows.entries()) {
+    notice.textContent = `${li.file ? "Copiando" : "Abrindo"} ${n + 1} de ${rows.length}…`;
+    try {
+      const added = li.file
+        ? [await api("videos?" + new URLSearchParams({ ...options, name: li.file.name }), { method: "POST", body: li.file })]
+        : await api("links", json({ ...options, url: li.querySelector("input").value.trim() }));
+      first ??= added[0].id;
+      li.remove();
+      await refresh();
+    } catch (err) {
+      li.querySelector(".error").textContent = err.message;
+      failed++;
+    }
+  }
+  button.disabled = false;
+  tidy();
+  notice.textContent = !failed ? "" : `${failed === 1 ? "1 item não entrou" : failed + " itens não entraram"}. O motivo está na lista; corrija e tente de novo.`;
+  if (isNew && first) {  // a playlist agora existe
+    $("#playlist").value = course;
+    playlistChanged();
+  }
+  if (first && !failed) select(first);
+};
+$("#playlist").onchange = () => { playlistChanged(); if ($("#playlist").value === NEW) $("#playlist-name").focus(); };
+$("#new").onclick = () => startAdding("");
+$("#create").onclick = () => startAdding(NEW);
+$("#pick").onclick = () => $("#files").click();
+$("#files").onchange = e => { addFiles([...e.target.files]); e.target.value = ""; };
+addEventListener("dragover", e => { e.preventDefault(); $("#add").classList.add("over"); });
+addEventListener("dragleave", e => { if (!e.relatedTarget) $("#add").classList.remove("over"); });
+addEventListener("drop", e => {
+  e.preventDefault();
+  $("#add").classList.remove("over");
+  if (!e.dataTransfer.files.length) return;
+  if ($("#page-new").hidden) select(null);
+  addFiles([...e.dataTransfer.files]);
+});
+
+// ---------- editar e excluir playlist ----------
+
+// monta a tela uma vez; a lista lateral continua atualizando sem apagar o que está sendo digitado
+function organize(name) {
+  select(null);
+  editing = name;
+  const others = [...new Set(videos.map(v => v.course))].filter(c => c !== name);
+  $("#playlist-title").textContent = name ? "Editar playlist" : "Vídeos sem playlist";
+  $("#course-name").value = name;
+  $("#course-name").placeholder = name ? "" : "Dê um nome para criar uma playlist com eles";
+  $("#delete-playlist").hidden = !name;
   $("#organize-notice").textContent = "";
-  $("#lessons").replaceChildren(...videos.filter(v => v.course === course).map(v => {
+  $("#lessons").replaceChildren(...videos.filter(v => v.course === name).map(v => {
     const li = el("li", {},
-      el("input", { value: v.name, required: true, maxLength: 200, ariaLabel: "Nome da aula" }),
-      el("select", { ariaLabel: `Curso de ${v.name}` }, el("option", { value: "=" }, "Este curso"),
-        ...others.map(c => el("option", { value: c }, c ? `Mover para ${c}` : "Tirar do curso"))),
-      el("button", { type: "button", ariaLabel: `Subir ${v.name}`, onclick() { li.previousElementSibling?.before(li); this.focus(); } }, "↑"),
-      el("button", { type: "button", ariaLabel: `Descer ${v.name}`, onclick() { li.nextElementSibling?.after(li); this.focus(); } }, "↓"));
+      el("input", { value: v.name, required: true, maxLength: 200, ariaLabel: "Nome do vídeo" }),
+      el("select", { ariaLabel: `Playlist de ${v.name}` }, el("option", { value: "=" }, name ? "Nesta playlist" : "Sem playlist"),
+        ...others.map(c => el("option", { value: c }, c ? `Mover para ${c}` : "Tirar da playlist"))),
+      el("button", { type: "button", className: "icon", ariaLabel: `Subir ${v.name}`, onclick() { li.previousElementSibling?.before(li); this.focus(); } }, "↑"),
+      el("button", { type: "button", className: "icon", ariaLabel: `Descer ${v.name}`, onclick() { li.nextElementSibling?.after(li); this.focus(); } }, "↓"));
     li.dataset.id = v.id;
     return li;
   }));
@@ -364,80 +543,47 @@ function organize(course) {
   $("#course-name").focus();
 }
 
-async function addFiles(files) {
-  const target = $("#target").value, voice = chosen("voice"), course = $("#course").value.trim();
-  let first, n = 0;
-  files.sort((a, b) => byName.compare(a.name, b.name));
-  try {
-    for (const file of files) {
-      $("#notice").textContent = `Copiando ${++n} de ${files.length}: ${file.name}`;
-      const job = await api("videos?" + new URLSearchParams({ name: file.name, target, voice, course }), { method: "POST", body: file });
-      first ??= job.id;
-      await refresh();
-    }
-    $("#notice").textContent = "";
-    if (first && !selected) select(first);
-  } catch (e) { $("#notice").textContent = e.message; }
-}
-
-$("#new").onclick = () => select(null);
-$("#pick").onclick = () => $("#files").click();
-$("#files").onchange = async e => { const files = [...e.target.files]; e.target.value = ""; await addFiles(files); };
-addEventListener("dragover", e => { e.preventDefault(); $("#drop").classList.add("over"); });
-addEventListener("dragleave", e => { if (!e.relatedTarget) $("#drop").classList.remove("over"); });
-addEventListener("drop", e => {
-  e.preventDefault();
-  $("#drop").classList.remove("over");
-  if (e.dataTransfer.files.length) { select(null); addFiles([...e.dataTransfer.files]); }
-});
-$("#link").onsubmit = async e => {
-  e.preventDefault();
-  const links = $("#url").value.split(/\s+/).filter(Boolean), course = $("#course").value.trim();
-  if (links.length > 1 && !course) {
-    $("#notice").textContent = "Dê um nome ao curso para juntar esses vídeos.";
-    return $("#course").focus();
-  }
-  const button = e.target.querySelector("button"), failed = [];
-  let first;
-  button.disabled = true;
-  // um link por vez, para o curso e a fila seguirem a ordem em que foram colados
-  for (const [n, url] of links.entries()) {
-    $("#notice").textContent = `Abrindo o link ${n + 1} de ${links.length}…`;
-    try {
-      const added = await api("links", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url, target: $("#target").value, voice: chosen("voice"), course }) });
-      first ??= added[0].id;
-      await refresh();
-    } catch (err) { failed.push([url, err.message]); }
-  }
-  button.disabled = false;
-  $("#url").value = failed.map(([url]) => url).join("\n");  // só os que falharam ficam para corrigir
-  $("#notice").textContent = failed.length
-    ? (failed.length === 1 ? "Este link não abriu:\n" : "Estes links não abriram:\n") + failed.map(f => f.join(": ")).join("\n")
-    : "";
-  if (first && !failed.length) select(first);
-};
 $("#organize").onsubmit = async e => {
   e.preventDefault();
-  const course = $("#course-name").value.trim();
+  const name = $("#course-name").value.trim();
   const lessons = [...$("#lessons").children].map(li => {
-    const [name, where] = li.querySelectorAll("input, select");
-    return { id: li.dataset.id, name: name.value, course: where.value === "=" ? course : where.value };
+    const [title, where] = li.querySelectorAll("input, select");
+    return { id: li.dataset.id, name: title.value, course: where.value === "=" ? name : where.value };
   });
   try {
-    await api("organize", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(lessons) });
+    await api("organize", json(lessons));
     editing = null;
     refresh();
   } catch (err) { $("#organize-notice").textContent = err.message; }
 };
 $("#cancel-organize").onclick = () => select(null);
-$("#add-to-course").onclick = () => {
-  $("#course").value = editing;
-  select(null);
-  $("#course").focus();
+$("#add-to-playlist").onclick = () => startAdding(editing);
+$("#delete-playlist").onclick = () => {
+  const dialog = $("#confirm-delete"), n = videos.filter(v => v.course === editing).length;
+  $("#confirm-title").textContent = `Excluir a playlist "${editing}"?`;
+  $("#confirm-text").textContent = n === 1 ? "O que fazer com o vídeo dela?" : `O que fazer com os ${n} vídeos dela?`;
+  dialog.returnValue = "";  // fechar com Esc conta como cancelar
+  dialog.showModal();
 };
+$("#confirm-delete").onclose = async () => {
+  const choice = $("#confirm-delete").returnValue, items = videos.filter(v => v.course === editing);
+  if (!choice) return;
+  try {
+    if (choice === "keep") await api("organize", json(items.map(v => ({ id: v.id, name: v.name, course: "" }))));
+    for (const v of choice === "all" ? items : []) {
+      localStorage.removeItem("position-" + v.id);
+      await api("videos/" + v.id, { method: "DELETE" });
+    }
+    closed.delete(editing);
+    select(null);
+    refresh();
+  } catch (err) { $("#organize-notice").textContent = err.message; }
+};
+
+// ---------- vídeo ----------
+
 $("#retry").onclick = async () => { await api(`videos/${selected}/retry`, { method: "POST" }).catch(() => {}); refresh(); };
-document.querySelectorAll(".delete").forEach(button => button.onclick = async () => {
+document.querySelectorAll("section .delete:not(#delete-playlist)").forEach(button => button.onclick = async () => {
   const v = videos.find(v => v.id === selected);
   if (!confirm(`${button.textContent} "${v.name}"?\n\nA cópia dentro do MyTranslator é apagada. Seu arquivo original continua onde está.`)) return;
   select(null);
@@ -450,7 +596,9 @@ document.querySelectorAll(".delete").forEach(button => button.onclick = async ()
   languages = await api("languages");
   $("#target").append(...Object.entries(languages).map(([code, name]) => el("option", { value: code }, name)));
   choices($("#voice"), [["f", "Feminina"], ["m", "Masculina"]], "f");
-  refresh();
+  tidy();
+  await refresh();
+  playlistChanged();
 })();
 </script>
 </body>

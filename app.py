@@ -177,11 +177,11 @@ class Lesson(BaseModel):
 
 @app.post("/api/organize")
 def organize(lessons: list[Lesson]):
-    """Grava a tela Organizar curso: nome, curso e posição de cada aula, na ordem recebida."""
+    """Grava a tela Editar playlist: nome, playlist e posição de cada vídeo, na ordem recebida."""
     for lesson in lessons:  # confere tudo antes, para não salvar pela metade
         find(lesson.id)
         if not lesson.name.strip():
-            raise HTTPException(422, "Toda aula precisa de um nome.")
+            raise HTTPException(422, "Todo vídeo precisa de um nome.")
     for position, lesson in enumerate(lessons):
         job, course = jobs[lesson.id], lesson.course.strip()[:200]
         # quem muda de curso entra no fim do curso novo
