@@ -19,6 +19,7 @@ Se fechar o programa no meio, ele continua de onde parou na próxima vez.
 | Voz | vozes do Microsoft Edge (`edge-tts`) | internet: o texto traduzido é enviado à Microsoft |
 | Vídeo | ffmpeg | no seu computador |
 
+- Quando a tradução fica longa demais para o tempo da fala original, o Gemma reescreve a frase mais curta, sem perder o sentido, em vez de acelerar a voz.
 - `pipeline.py`: as etapas acima. Idiomas, vozes e modelos ficam no topo do arquivo.
 - `app.py`: servidor local e fila. `index.html`: interface.
 - `videos/`: cópias dos vídeos e resultados. Excluir um vídeo na tela libera o espaço.

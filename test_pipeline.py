@@ -2,7 +2,8 @@
 import tempfile
 from pathlib import Path
 
-from pipeline import MAX_SPEED, group_sentences, schedule, subtitle_cues, write_subtitles
+import pipeline
+from pipeline import MAX_SPEED, group_sentences, schedule, shorten, subtitle_cues, write_subtitles
 
 
 def test_sentences_split_on_punctuation_and_pauses():
@@ -36,6 +37,31 @@ def test_subtitles_are_short_ordered_and_escaped():
         write_subtitles([{"start": 3661.5, "end": 3662, "t": "a < b"}], "t", "pt", path)
         assert "01:01:01.500 --> 01:01:02.000\na &lt; b" in path.read_text("utf-8")
         assert "01:01:01,500 --> 01:01:02,000\na < b" in path.with_suffix(".srt").read_text("utf-8")
+
+
+def test_shorten_rewrites_only_lines_that_do_not_fit():
+    sentences = [{"start": 0, "text": "a", "translation": "frase que cabe"},
+                 {"start": 2, "text": "b", "translation": "frase comprida demais para o tempo"},
+                 {"start": 4, "text": "c", "translation": "outra frase bem longa aqui"},
+                 {"start": 6, "text": "d", "translation": "mais uma"}]
+    replies = ["frase longa para o tempo", "x", "resposta maior que a frase original"]
+    asked, replies = [], iter(replies)
+
+    def fake_ollama(route, **body):
+        if route == "chat":
+            asked.append(body["messages"][-1]["content"])
+            return {"message": {"content": next(replies)}}
+
+    pipeline.ollama, real = fake_ollama, pipeline.ollama
+    try:
+        changed = shorten(sentences, [1.5, 3, 3, 3], 9, "pt", lambda f: None)
+    finally:
+        pipeline.ollama = real
+    # a 1a cabe; a 3a foi cortada demais e a 4a voltou maior, então as duas ficam como estavam
+    assert changed == [1] and len(asked) == 3
+    assert [s["translation"] for s in sentences[1:]] == [
+        "frase longa para o tempo", "outra frase bem longa aqui", "mais uma"]
+    assert "Rewrite with about 4 words." in asked[0]  # 6 palavras * (2 s livres * 1.1 / 3 s de fala)
 
 
 if __name__ == "__main__":

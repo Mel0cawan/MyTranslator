@@ -23,6 +23,7 @@ OLLAMA = "http://127.0.0.1:11434"
 TRANSLATOR = "gemma3:4b"
 RATE = 24000  # taxa de amostragem das vozes do Edge
 MAX_SPEED = 1.35  # acima disso a fala acelerada fica difícil de acompanhar
+FIT_SPEED = 1.1  # acima disso a tradução é reescrita mais curta, em vez de só acelerar a voz
 BACKGROUND = 0.05  # volume do áudio original enquanto a voz dublada fala
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -195,7 +196,44 @@ def translate(sentences, target, progress):
                                  {"role": "user", "content": s["text"]}])
         s["translation"] = " ".join(reply["message"]["content"].split())
         progress((i + 1) / len(sentences))
+
+
+def shorten(sentences, durations, total, target, progress):
+    """Reescreve mais curtas as traduções que só caberiam com a voz acelerada. Devolve quais mudaram."""
+    language = LANGUAGES[target][1]
+    system = (f"You edit {language} dubbing lines of a video lesson so they can be spoken in less time. "
+              "Rewrite the line with fewer words while keeping every piece of information: all conditions (if, when), "
+              "negations, numbers, names, technical terms and code must stay. "
+              "Only remove filler words, repetition and wordy phrasing. "
+              "The result must be a natural, grammatical sentence. Reply only with the rewritten line.")
+    # um exemplo ensina o tamanho do corte bem melhor que a instrução sozinha
+    example = [{"role": "user", "content": "Original: Okay, so now what we're going to do is basically just open up "
+                "the settings menu.\nLine (17 words): Certo, então agora o que nós vamos fazer é basicamente só abrir "
+                "o menu de configurações.\nRewrite with about 12 words."},
+               {"role": "assistant", "content": "Certo, agora vamos simplesmente abrir o menu de configurações."}]
+    unit = "characters" if target in ("ja", "zh") else "words"  # chinês e japonês não separam palavras
+    starts = [s["start"] for s in sentences]
+    plan = schedule(starts, durations, total)
+    slow = [i for i, (_, speed) in enumerate(plan) if speed > FIT_SPEED]
+    changed = []
+    for n, i in enumerate(slow):
+        s, at = sentences[i], plan[i][0]
+        limit = starts[i + 1] if i + 1 < len(starts) else total
+        fits = (limit - at) * FIT_SPEED / durations[i]  # fração da fala atual que cabe no tempo
+        count = len(s["translation"]) if unit == "characters" else len(s["translation"].split())
+        size = round(count * max(fits, 0.6))  # cortar mais que isso perde conteúdo
+        reply = ollama("chat", model=TRANSLATOR, options={"temperature": 0, "num_ctx": 4096}, messages=[
+            {"role": "system", "content": system}, *example,
+            {"role": "user", "content": f"Original: {s['text']}\nLine ({count} {unit}): {s['translation']}\n"
+                                        f"Rewrite with about {size} {unit}."}])
+        text = " ".join(reply["message"]["content"].split())
+        # menos da metade do tamanho quase sempre perdeu parte do conteúdo: aí a voz só acelera
+        if len(s["translation"]) / 2 <= len(text) < len(s["translation"]):
+            s["translation"] = text
+            changed.append(i)
+        progress((n + 1) / len(slow))
     ollama("generate", model=TRANSLATOR, keep_alive=0)  # libera a placa de vídeo para o próximo vídeo
+    return changed
 
 
 # ---------- voz ----------
@@ -229,9 +267,16 @@ async def speak(texts, voice, folder, progress):
         done += 1
         progress(done / len(texts))
 
-    async with asyncio.TaskGroup() as group:
-        for i, text in enumerate(texts):
-            group.create_task(one(i, text))
+    try:
+        async with asyncio.TaskGroup() as group:
+            for i, text in enumerate(texts):
+                group.create_task(one(i, text))
+    except ExceptionGroup as group:  # mostra a primeira falha, não o grupo inteiro
+        raise group.exceptions[0] from None
+
+
+def clip_seconds(clips, count):
+    return [(clips / f"{i}.pcm").stat().st_size / 2 / RATE for i in range(count)]
 
 
 def schedule(starts, durations, total):
@@ -251,8 +296,7 @@ def schedule(starts, durations, total):
 
 def build_voice_track(sentences, clips, total, folder):
     """Grava voice.wav (a dublagem inteira) e volume.wav (curva de volume do áudio original)."""
-    durations = [(clips / f"{i}.pcm").stat().st_size / 2 / RATE for i in range(len(sentences))]
-    plan = schedule([s["start"] for s in sentences], durations, total)
+    plan = schedule([s["start"] for s in sentences], clip_seconds(clips, len(sentences)), total)
     volume, quiet_until = np.ones(int((total + 1) * 1000), np.float32), 0.0
     with wave.open(str(folder / "voice.wav"), "wb") as out:
         out.setnchannels(1), out.setsampwidth(2), out.setframerate(RATE)
@@ -352,20 +396,29 @@ def process(folder, job, report):
         translate(sentences, job["target"], lambda f: report("translate", f))
         save(transcript, json.dumps(data, ensure_ascii=False))
     write_subtitles(sentences, "text", language, folder / "original.vtt")
-    write_subtitles(sentences, "translation", job["target"], folder / "translated.vtt")
 
     report("speak", 0)
     clips = folder / "clips"
     clips.mkdir(exist_ok=True)
     voice = LANGUAGES[job["target"]][3 if job["voice"] == "f" else 4]
-    try:
-        asyncio.run(speak([s["translation"] for s in sentences], voice, clips, lambda f: report("speak", f)))
-    except ExceptionGroup as group:  # mostra a primeira falha, não o grupo inteiro
-        raise group.exceptions[0] from None
 
-    report("assemble", 0)
+    def record(progress):  # grava só as frases que ainda não têm áudio
+        asyncio.run(speak([s["translation"] for s in sentences], voice, clips, progress))
+
+    record(lambda f: report("speak", f))
+    if not data.get("shortened"):
+        report("assemble", 0)
+        durations = clip_seconds(clips, len(sentences))
+        for i in shorten(sentences, durations, duration, job["target"], lambda f: report("assemble", f * 0.5)):
+            (clips / f"{i}.pcm").unlink()
+        data["shortened"] = True
+        save(transcript, json.dumps(data, ensure_ascii=False))
+        record(lambda f: report("assemble", 0.5 + f * 0.2))
+    write_subtitles(sentences, "translation", job["target"], folder / "translated.vtt")
+
+    report("assemble", 0.7)
     build_voice_track(sentences, clips, duration, folder)
-    report("assemble", 0.5)
+    report("assemble", 0.85)
     mux(folder, job["target"])
     shutil.rmtree(clips)
     (folder / "voice.wav").unlink()
