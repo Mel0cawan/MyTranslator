@@ -1,0 +1,1 @@
+{"version": "0.0.1", "configurations": [{"name": "mytranslator", "runtimeExecutable": ".venv/Scripts/python.exe", "runtimeArgs": ["-X", "utf8", "-c", "import app; app.open_window = lambda: None; app.main()"], "port": 8765, "url": "http://127.0.0.1:8765"}]}

@@ -1,0 +1,30 @@
+# MyTranslator
+
+Traduz vídeos de aulas para outro idioma, com legenda e voz dublada.
+
+## Usar
+
+1. Deixe o Ollama aberto e dê dois cliques em `MyTranslator.bat`.
+2. Arraste os vídeos para a janela, ou cole um link.
+3. Quando terminar, assista ali mesmo, alternando voz e legenda, ou baixe o MP4 dublado e a legenda SRT.
+
+Se fechar o programa no meio, ele continua de onde parou na próxima vez.
+
+## Como funciona
+
+| Etapa | Ferramenta | Onde roda |
+| --- | --- | --- |
+| Fala para texto | Whisper large-v3-turbo | no seu computador |
+| Tradução | Ollama, `gemma3:4b` | no seu computador |
+| Voz | vozes do Microsoft Edge (`edge-tts`) | internet: o texto traduzido é enviado à Microsoft |
+| Vídeo | ffmpeg | no seu computador |
+
+- `pipeline.py`: as etapas acima. Idiomas, vozes e modelos ficam no topo do arquivo.
+- `app.py`: servidor local e fila. `index.html`: interface.
+- `videos/`: cópias dos vídeos e resultados. Excluir um vídeo na tela libera o espaço.
+- Testes: `.venv\Scripts\python test_pipeline.py`
+
+## Requisitos
+
+Python 3.11 ou mais novo, ffmpeg e Ollama (`ollama pull gemma3:4b`). Para links, yt-dlp.
+Com placa NVIDIA é bem mais rápido; sem ela, funciona pelo processador.

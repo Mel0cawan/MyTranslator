@@ -1,0 +1,201 @@
+"""Servidor local: recebe os vídeos, processa um por vez e entrega a interface."""
+import json
+import queue
+import shutil
+import socket
+import subprocess
+import threading
+import time
+import traceback
+import uuid
+import webbrowser
+from pathlib import Path
+
+import uvicorn
+from fastapi import Body, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse
+from starlette.requests import ClientDisconnect
+
+from pipeline import LANGUAGES, ROOT, UserError, process, save
+
+PORT = 8765
+URL = f"http://127.0.0.1:{PORT}"
+VIDEOS = ROOT / "videos"
+FILES = {"original.mp4", "dubbed.mp4", "original.vtt", "translated.vtt", "translated.srt"}
+
+jobs: dict[str, dict] = {}
+todo: queue.Queue[str] = queue.Queue()
+
+
+class Cancelled(Exception):
+    pass
+
+
+def local_only(request: Request):
+    """Impede que sites abertos no navegador usem este servidor."""
+    if request.headers.get("host") != f"127.0.0.1:{PORT}" or request.headers.get("origin", URL) != URL:
+        raise HTTPException(403)
+
+
+app = FastAPI(dependencies=[Depends(local_only)], docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def save_job(job):
+    save(VIDEOS / job["id"] / "job.json", json.dumps(job, ensure_ascii=False))
+
+
+def enqueue(job):
+    job.update(status="queued", step="prepare", progress=0, error=None)
+    jobs[job["id"]] = job
+    save_job(job)
+    todo.put(job["id"])
+    return job
+
+
+def new_job(name, target, voice, **extra):
+    if target not in LANGUAGES or voice not in ("f", "m"):
+        raise HTTPException(422)
+    return {"id": uuid.uuid4().hex, "name": name, "target": target, "voice": voice, "created": time.time(), **extra}
+
+
+def find(video_id):
+    if video_id not in jobs:
+        raise HTTPException(404)
+    return jobs[video_id]
+
+
+def worker():
+    while True:
+        video_id = todo.get()
+        job = jobs.get(video_id)
+        if not job:
+            continue
+
+        def report(step, fraction, **data):
+            if video_id not in jobs:
+                raise Cancelled
+            job.update(step=step, progress=round(fraction, 3), **data)
+
+        job["status"] = "processing"
+        try:
+            process(VIDEOS / video_id, job, report)
+            job["status"] = "ready"
+        except Cancelled:
+            pass
+        except UserError as e:
+            job.update(status="error", error=str(e))
+        except Exception as e:
+            traceback.print_exc()
+            job.update(status="error", error=f"Esta etapa falhou. Tente de novo. Detalhe técnico: {str(e)[:300]}")
+        if video_id in jobs:
+            save_job(job)
+        else:
+            shutil.rmtree(VIDEOS / video_id, ignore_errors=True)
+
+
+def restore():
+    """Recarrega a lista, retoma o que estava na fila e apaga sobras de envios interrompidos."""
+    VIDEOS.mkdir(exist_ok=True)
+    saved = []
+    for folder in VIDEOS.iterdir():
+        if (folder / "job.json").exists():
+            saved.append(json.loads((folder / "job.json").read_text("utf-8")))
+        else:
+            shutil.rmtree(folder, ignore_errors=True)
+    for job in sorted(saved, key=lambda j: j["created"]):
+        jobs[job["id"]] = job
+        if job["status"] not in ("ready", "error"):
+            enqueue(job)
+
+
+@app.get("/")
+def index():
+    return FileResponse(ROOT / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/languages")
+def languages():
+    return {code: names[0] for code, names in LANGUAGES.items()}
+
+
+@app.get("/api/videos")
+def list_videos():
+    return sorted(jobs.values(), key=lambda j: j["created"], reverse=True)
+
+
+@app.post("/api/videos")
+async def upload(request: Request, name: str, target: str, voice: str):
+    # shortcut: copia o vídeo para a pasta do programa; usar o caminho original se o espaço em disco apertar
+    job = new_job(Path(name).stem, target, voice)
+    folder = VIDEOS / job["id"]
+    folder.mkdir()
+    try:
+        with open(folder / "source", "wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+    except (ClientDisconnect, OSError) as e:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise HTTPException(507, "Não foi possível copiar o vídeo. Confira o espaço livre no disco.") from e
+    return enqueue(job)
+
+
+@app.post("/api/links")
+def add_link(url: str = Body(), target: str = Body(), voice: str = Body()):
+    if not url.startswith(("http://", "https://")):
+        raise HTTPException(422, "Cole um link completo, começando com http.")
+    job = new_job(url, target, voice, url=url)
+    (VIDEOS / job["id"]).mkdir()
+    return enqueue(job)
+
+
+@app.post("/api/videos/{video_id}/retry")
+def retry(video_id: str):
+    job = find(video_id)
+    if job["status"] != "error":
+        raise HTTPException(409)
+    return enqueue(job)
+
+
+@app.delete("/api/videos/{video_id}")
+def delete(video_id: str):
+    job = find(video_id)
+    del jobs[video_id]
+    # sem job.json a pasta some no próximo início, mesmo se algum arquivo estiver em uso agora
+    (VIDEOS / video_id / "job.json").unlink(missing_ok=True)
+    if job["status"] != "processing":  # em andamento: quem apaga é o worker, ao parar
+        shutil.rmtree(VIDEOS / video_id, ignore_errors=True)
+
+
+@app.get("/api/videos/{video_id}/{file}")
+def get_file(video_id: str, file: str, download: bool = False):
+    job = find(video_id)
+    path = VIDEOS / video_id / file
+    if file not in FILES or not path.exists():
+        raise HTTPException(404)
+    name = f"{job['name']} ({LANGUAGES[job['target']][0]}){path.suffix}" if download else None
+    return FileResponse(path, filename=name)
+
+
+def open_window():
+    for folder in (r"C:\Program Files (x86)", r"C:\Program Files"):
+        edge = Path(folder, r"Microsoft\Edge\Application\msedge.exe")
+        if edge.exists():
+            subprocess.Popen([edge, f"--app={URL}"])  # janela própria, sem abas nem barra de endereço
+            return
+    webbrowser.open(URL)
+
+
+def main():
+    with socket.socket() as s:
+        already_open = s.connect_ex(("127.0.0.1", PORT)) == 0
+    if already_open:
+        open_window()
+        return
+    restore()
+    threading.Thread(target=worker, daemon=True).start()
+    threading.Timer(1, open_window).start()
+    uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

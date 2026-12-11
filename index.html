@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MyTranslator</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%231f4a3d'/><path d='M7 21c6-2 12-2 18-1M9 11h14' stroke='%23ffd85a' stroke-width='3' fill='none' stroke-linecap='round'/></svg>">
+<style>
+:root {
+  --lousa: #1f4a3d; --lousa-funda: #163a2f; --giz: #f4f7f2; --giz-apagado: #b5cabf; --amarelo: #ffd85a;
+  --parede: #e8eeeb; --folha: #fbfcfb; --tinta: #14251e; --tinta-fraca: #52665d; --linha: #c9d5cf; --erro: #a5301f;
+  --titulo: Bahnschrift, "DIN Alternate", "Segoe UI", sans-serif;
+  --texto: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+body { display: grid; grid-template-columns: 300px 1fr; min-height: 100vh; background: var(--parede); color: var(--tinta); font: 15px/1.5 var(--texto); }
+button, input, select { font: inherit; color: inherit; }
+button, a, label { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--amarelo); outline-offset: 2px; box-shadow: 0 0 0 6px var(--lousa-funda); }
+h1, h2 { font-family: var(--titulo); font-weight: 600; line-height: 1.15; overflow-wrap: anywhere; }
+
+/* lista de aulas */
+aside { display: flex; flex-direction: column; gap: 20px; padding: 24px 16px; background: var(--folha); border-right: 1px solid var(--linha); height: 100vh; position: sticky; top: 0; }
+aside h1 { font-size: 22px; padding: 0 12px; }
+#new { margin: 0 12px; }
+#list { list-style: none; padding: 0; overflow-y: auto; display: grid; gap: 2px; align-content: start; }
+#list button { width: 100%; text-align: left; background: none; border: 0; border-radius: 8px; padding: 10px 12px; }
+#list button:hover { background: var(--parede); }
+#list button[aria-current=true] { background: var(--lousa); color: var(--giz); }
+#list button:focus-visible { outline-offset: -3px; box-shadow: none; outline-color: var(--tinta); }
+#list button[aria-current=true]:focus-visible { outline-color: var(--amarelo); }
+#list span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#list .state { font-size: 13px; color: var(--tinta-fraca); }
+#list [aria-current=true] .state { color: var(--giz-apagado); }
+#list .state.error { color: var(--erro); }
+#list [aria-current=true] .state.error { color: #ffb9ab; }
+
+main { padding: 32px clamp(20px, 4vw, 56px) 48px; min-width: 0; }
+main > section { max-width: 1080px; margin: 0 auto; display: grid; gap: 20px; }
+main h2 { font-size: 28px; }
+
+.primary { background: var(--amarelo); color: var(--tinta); border: 0; border-radius: 8px; padding: 10px 18px; font-family: var(--titulo); font-weight: 600; font-size: 16px; text-decoration: none; }
+.primary:hover { background: #ffcb2b; }
+.plain { background: none; border: 0; padding: 10px 6px; text-decoration: underline; text-underline-offset: 3px; color: inherit; }
+
+/* a lousa: onde tudo acontece */
+.board { background: var(--lousa); color: var(--giz); border-radius: 12px; }
+
+/* escolha com risco de giz embaixo do item ativo */
+fieldset { border: 0; padding: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 18px; min-width: 0; }
+legend { float: left; padding: 0; color: var(--giz-apagado); }
+.choice { position: relative; padding: 6px 2px 10px; font-family: var(--titulo); font-size: 18px; }
+.choice input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.choice svg { position: absolute; left: -3px; bottom: 2px; width: calc(100% + 6px); height: 8px; fill: none; stroke: var(--amarelo); stroke-width: 3.5; stroke-linecap: round; stroke-dasharray: 400 800; stroke-dashoffset: 405; transition: stroke-dashoffset .25s ease-out; pointer-events: none; }
+.choice input:checked ~ svg { stroke-dashoffset: 0; }
+.choice:hover { color: var(--amarelo); }
+.choice:has(:focus-visible) { outline: 2px solid var(--amarelo); outline-offset: 4px; border-radius: 4px; }
+
+/* novo vídeo */
+#options { padding: 20px 28px; display: flex; flex-wrap: wrap; gap: 12px 48px; align-items: center; }
+#options label.field { display: flex; align-items: center; gap: 18px; color: var(--giz-apagado); }
+#target { background: var(--lousa-funda); color: var(--giz); border: 0; border-radius: 8px; padding: 8px 12px; font-family: var(--titulo); font-size: 18px; }
+#drop { display: grid; justify-items: center; align-content: center; gap: 10px; min-height: 300px; margin: 0 28px; padding: 32px; text-align: center; border: 3px dashed var(--giz-apagado); border-radius: 10px; }
+#drop.over { border-color: var(--amarelo); background: var(--lousa-funda); }
+#drop strong { font: 600 clamp(24px, 3vw, 34px)/1.15 var(--titulo); }
+#drop p { color: var(--giz-apagado); margin-bottom: 10px; }
+#drop:has(:focus-visible) { border-color: var(--amarelo); }
+#link { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; padding: 20px 28px 28px; }
+#link input { flex: 1 1 260px; background: var(--lousa-funda); border: 0; border-radius: 8px; padding: 10px 14px; color: var(--giz); }
+#link input::placeholder { color: var(--giz-apagado); }
+#link button { background: none; border: 2px solid var(--giz); color: var(--giz); border-radius: 8px; padding: 8px 16px; font-family: var(--titulo); font-size: 16px; }
+#link button:hover { border-color: var(--amarelo); color: var(--amarelo); }
+#notice { padding: 0 28px 20px; min-height: 0; }
+#notice:empty { display: none; }
+
+/* andamento */
+#work { padding: 36px clamp(20px, 4vw, 44px); display: grid; gap: 28px; }
+#steps { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
+#steps li { display: grid; gap: 8px; align-content: start; color: var(--giz-apagado); font-family: var(--titulo); font-size: 16px; line-height: 1.2; }
+#steps li[aria-current], #steps li.done { color: var(--giz); }
+.bar { height: 6px; border-radius: 3px; background: var(--lousa-funda); overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: 3px; background: var(--amarelo); transition: width .6s; }
+#steps li[aria-current] .bar { animation: pulse 1.6s ease-in-out infinite alternate; }
+@keyframes pulse { to { background: #3b6b5c; } }
+#status { font-size: 17px; max-width: 65ch; overflow-wrap: anywhere; }
+
+/* player */
+video { display: block; width: 100%; max-height: calc(100vh - 290px); min-height: 220px; background: #000; border-radius: 12px 12px 0 0; }
+video::cue { background: rgb(0 0 0 / .78); color: #fff; }
+#controls { border-radius: 0 0 12px 12px; padding: 14px 24px 12px; display: flex; flex-wrap: wrap; gap: 6px 56px; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; }
+.actions .delete { margin-left: auto; color: var(--erro); }
+
+@media (max-width: 800px) {
+  body { grid-template-columns: 1fr; }
+  aside { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--linha); padding: 16px 8px; gap: 12px; }
+  #list { max-height: 180px; }
+  #steps { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<aside>
+  <h1>MyTranslator</h1>
+  <button id="new" class="primary">Traduzir vídeo</button>
+  <nav aria-label="Seus vídeos"><ul id="list"></ul></nav>
+</aside>
+
+<main>
+  <section id="page-new">
+    <h2>Qual aula você quer entender?</h2>
+    <div class="board">
+      <div id="options">
+        <label class="field">Traduzir para <select id="target"></select></label>
+        <fieldset id="voice"><legend>Voz</legend></fieldset>
+      </div>
+      <div id="drop">
+        <strong>Arraste os vídeos para cá</strong>
+        <p>Pode soltar o curso inteiro. As aulas são traduzidas uma por vez.</p>
+        <button id="pick" class="primary">Escolher arquivos</button>
+        <input id="files" type="file" accept="video/*,.mkv,.avi,.ts,.flv" multiple hidden>
+      </div>
+      <form id="link">
+        <label for="url">Ou cole um link</label>
+        <input id="url" type="url" required placeholder="https://" autocomplete="off">
+        <button>Traduzir link</button>
+      </form>
+      <p id="notice" role="status"></p>
+    </div>
+  </section>
+
+  <section id="page-work" hidden>
+    <h2 class="name"></h2>
+    <div id="work" class="board">
+      <ol id="steps"></ol>
+      <p id="status" role="status"></p>
+      <button id="retry" class="primary" style="justify-self:start">Tentar de novo</button>
+    </div>
+    <div class="actions"><button class="plain delete"></button></div>
+  </section>
+
+  <section id="page-play" hidden>
+    <h2 class="name"></h2>
+    <div>
+      <video id="video" controls playsinline></video>
+      <div id="controls" class="board">
+        <fieldset id="audio"><legend>Voz</legend></fieldset>
+        <fieldset id="subtitle"><legend>Legenda</legend></fieldset>
+      </div>
+    </div>
+    <div class="actions">
+      <a id="save-video" class="primary" download>Baixar vídeo dublado</a>
+      <a id="save-subtitle" class="plain" download>Baixar legenda (SRT)</a>
+      <button class="plain delete">Excluir vídeo</button>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const STEPS = { prepare: "Preparar o vídeo", transcribe: "Entender a fala", translate: "Traduzir", speak: "Gravar a voz", assemble: "Montar o vídeo" };
+let videos = [], languages = {}, selected = null, playing = null, timer;
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+// grupo de opções com o risco de giz; devolve a escolha por onchange
+function choices(fieldset, options, value, onchange = () => {}) {
+  fieldset.querySelectorAll(".choice").forEach(n => n.remove());
+  for (const [key, text] of options) {
+    const input = el("input", { type: "radio", name: fieldset.id, value: key, checked: key === value, onchange: () => onchange(key) });
+    const label = el("label", { className: "choice" }, input, text);
+    label.insertAdjacentHTML("beforeend", '<svg viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><path d="M2 5C20 2 34 6 52 4S84 3 98 5" vector-effect="non-scaling-stroke"/></svg>');
+    fieldset.append(label);
+  }
+}
+const chosen = id => $(`#${id} input:checked`).value;
+
+async function api(path, options) {
+  let response;
+  try { response = await fetch("/api/" + path, options); }
+  catch { throw new Error("O programa foi fechado. Abra o MyTranslator de novo."); }
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new Error(typeof body.detail === "string" ? body.detail : "Não deu certo. Tente de novo.");
+  }
+  return response.json();
+}
+
+async function refresh() {
+  clearTimeout(timer);
+  try {
+    videos = await api("videos");
+    render();
+  } catch (e) { $("#notice").textContent = e.message; }
+  if (videos.some(v => v.status === "queued" || v.status === "processing")) timer = setTimeout(refresh, 1000);
+}
+
+function stateText(v) {
+  if (v.status === "ready") return `Pronto em ${languages[v.target].toLowerCase()}`;
+  if (v.status === "error") return "Precisa de atenção";
+  if (v.status === "queued") return "Na fila";
+  return `${STEPS[v.step]}, ${Math.round(v.progress * 100)}%`;
+}
+
+function render() {
+  const focused = document.activeElement?.id;
+  $("#list").replaceChildren(...videos.map(v => {
+    const button = el("button", { id: "v" + v.id, title: v.name, onclick: () => select(v.id) },
+      el("span", {}, v.name), el("span", { className: "state " + v.status }, stateText(v)));
+    button.setAttribute("aria-current", v.id === selected);
+    return el("li", {}, button);
+  }));
+  if (focused?.startsWith("v")) document.getElementById(focused)?.focus();
+
+  const v = videos.find(v => v.id === selected);
+  $("#page-new").hidden = !!v;
+  $("#page-work").hidden = !v || v.status === "ready";
+  $("#page-play").hidden = v?.status !== "ready";
+  if (v?.status !== "ready") stop();
+  if (!v) return;
+  document.querySelectorAll(".name").forEach(n => n.textContent = v.name);
+  v.status === "ready" ? play(v) : work(v);
+}
+
+function work(v) {
+  const now = Object.keys(STEPS).indexOf(v.step);
+  $("#steps").replaceChildren(...Object.values(STEPS).map((text, i) => {
+    const fill = el("i");
+    fill.style.width = (i < now ? 100 : i > now ? 0 : v.progress * 100) + "%";
+    const item = el("li", { className: i < now ? "done" : "" }, el("div", { className: "bar" }, fill), text);
+    if (i === now && v.status === "processing") item.setAttribute("aria-current", "step");
+    return item;
+  }));
+  const message = v.status === "error" ? v.error
+    : v.status === "queued" ? "Na fila. Começa assim que o vídeo anterior terminar."
+    : `Traduzindo para ${languages[v.target].toLowerCase()}. Você pode adicionar outras aulas enquanto espera.`;
+  if ($("#status").textContent !== message) $("#status").textContent = message;
+  $("#retry").hidden = v.status !== "error";
+  $("#page-work .delete").textContent = v.status === "error" ? "Excluir vídeo" : "Cancelar tradução";
+}
+
+function languageName(code) {  // o vídeo pode estar em um idioma que não oferecemos como destino
+  if (languages[code]) return languages[code];
+  const name = new Intl.DisplayNames("pt-BR", { type: "language" }).of(code);
+  return name[0].toUpperCase() + name.slice(1);
+}
+
+function play(v) {
+  if (playing === v.id) return;
+  playing = v.id;
+  const base = `/api/videos/${v.id}/`, from = languageName(v.source), to = languages[v.target];
+  $("#video").replaceChildren(
+    el("track", { kind: "subtitles", src: base + "translated.vtt", srclang: v.target, label: to }),
+    el("track", { kind: "subtitles", src: base + "original.vtt", srclang: v.source, label: from }));
+  $("#video").src = base + "dubbed.mp4";
+  choices($("#audio"), [["dubbed", to], ["original", `${from} (original)`]], "dubbed", file => {
+    // troca o arquivo e continua do mesmo ponto
+    const video = $("#video"), { currentTime, paused, playbackRate } = video;
+    video.src = `${base}${file}.mp4`;
+    Object.assign(video, { currentTime, playbackRate });
+    if (!paused) video.play();
+  });
+  choices($("#subtitle"), [["translated", to], ["original", from], ["none", "Sem legenda"]], "translated", showSubtitle);
+  // o navegador liga legendas por conta própria ao carregar; aqui vale a escolha da tela
+  $("#video").onloadedmetadata = () => showSubtitle(chosen("subtitle"));
+  $("#save-video").href = base + "dubbed.mp4?download=true";
+  $("#save-subtitle").href = base + "translated.srt?download=true";
+}
+
+function showSubtitle(which) {
+  [...$("#video").textTracks].forEach((t, i) => t.mode = ["translated", "original"][i] === which ? "showing" : "disabled");
+}
+
+function stop() {
+  if (!playing) return;
+  playing = null;
+  $("#video").removeAttribute("src");
+  $("#video").load();  // solta o arquivo para poder ser excluído
+}
+
+function select(id) {
+  if (id !== selected) stop();
+  selected = id;
+  render();
+}
+
+async function addFiles(files) {
+  const target = $("#target").value, voice = chosen("voice");
+  let first, n = 0;
+  try {
+    for (const file of files) {
+      $("#notice").textContent = `Copiando ${++n} de ${files.length}: ${file.name}`;
+      const job = await api("videos?" + new URLSearchParams({ name: file.name, target, voice }), { method: "POST", body: file });
+      first ??= job.id;
+      await refresh();
+    }
+    $("#notice").textContent = "";
+    if (first && !selected) select(first);
+  } catch (e) { $("#notice").textContent = e.message; }
+}
+
+$("#new").onclick = () => select(null);
+$("#pick").onclick = () => $("#files").click();
+$("#files").onchange = async e => { const files = [...e.target.files]; e.target.value = ""; await addFiles(files); };
+addEventListener("dragover", e => { e.preventDefault(); $("#drop").classList.add("over"); });
+addEventListener("dragleave", e => { if (!e.relatedTarget) $("#drop").classList.remove("over"); });
+addEventListener("drop", e => {
+  e.preventDefault();
+  $("#drop").classList.remove("over");
+  if (e.dataTransfer.files.length) { select(null); addFiles([...e.dataTransfer.files]); }
+});
+$("#link").onsubmit = async e => {
+  e.preventDefault();
+  try {
+    const job = await api("links", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: $("#url").value.trim(), target: $("#target").value, voice: chosen("voice") }) });
+    $("#url").value = $("#notice").textContent = "";
+    selected = job.id;
+    refresh();
+  } catch (e) { $("#notice").textContent = e.message; }
+};
+$("#retry").onclick = async () => { await api(`videos/${selected}/retry`, { method: "POST" }).catch(() => {}); refresh(); };
+document.querySelectorAll(".delete").forEach(button => button.onclick = async () => {
+  const v = videos.find(v => v.id === selected);
+  if (!confirm(`${button.textContent} "${v.name}"?\n\nA cópia dentro do MyTranslator é apagada. Seu arquivo original continua onde está.`)) return;
+  select(null);
+  await api("videos/" + v.id, { method: "DELETE" }).catch(() => {});
+  refresh();
+});
+
+(async () => {
+  languages = await api("languages");
+  $("#target").append(...Object.entries(languages).map(([code, name]) => el("option", { value: code }, name)));
+  choices($("#voice"), [["f", "Feminina"], ["m", "Masculina"]], "f");
+  refresh();
+})();
+</script>
+</body>
+</html>

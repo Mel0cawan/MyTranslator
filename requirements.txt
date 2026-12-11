@@ -1,0 +1,6 @@
+faster-whisper==1.2.1
+edge-tts==7.4.2
+fastapi==0.167.0
+uvicorn==0.56.0
+nvidia-cublas-cu12
+nvidia-cudnn-cu12>=9,<10
