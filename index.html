@@ -133,10 +133,12 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
 
 /* menu do clique direito */
 #menu { position: fixed; inset: auto; margin: 0; min-width: 220px; padding: 6px; border: 1px solid var(--linha); border-radius: 10px; background: var(--folha); color: var(--tinta); box-shadow: 0 8px 24px rgb(20 37 30 / .18); }
-#menu button { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; padding: 8px 12px; }
+#menu button { display: flex; justify-content: space-between; gap: 28px; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; padding: 8px 12px; }
 #menu button:hover { background: var(--parede); }
 #menu button:focus-visible { background: var(--lousa); color: var(--giz); outline: none; box-shadow: none; }
 #menu .danger { color: var(--erro); }
+#menu kbd { font: 12px var(--texto); color: var(--tinta-fraca); }
+#menu button:focus-visible kbd { color: var(--giz-apagado); }
 #menu .danger:focus-visible { color: var(--erro-na-lousa); }
 #tip { margin-top: auto; padding: 0 12px; font-size: 13px; color: var(--tinta-fraca); }
 
@@ -257,6 +259,15 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
   </form>
 </dialog>
 
+<dialog id="rename-playlist" aria-labelledby="rename-title">
+  <form method="dialog">
+    <h3 id="rename-title">Renomear playlist</h3>
+    <label>Nome da playlist <input id="rename-name" required maxlength="200" autocomplete="off"></label>
+    <p id="rename-notice" class="notice" role="status"></p>
+    <div class="actions"><button value="save" class="primary">Salvar</button><button value="" formnovalidate class="plain">Cancelar</button></div>
+  </form>
+</dialog>
+
 <dialog id="confirm-delete" aria-labelledby="confirm-title">
   <form method="dialog">
     <h3 id="confirm-title"></h3>
@@ -337,9 +348,10 @@ function render() {
   if (!videos.length) $("#list").replaceChildren(el("p", { className: "empty" }, "Seus vídeos e playlists aparecem aqui."));
   else $("#list").replaceChildren(...[...playlists].map(([name, items]) => el("details",
     { open: !closed.has(name), ontoggle: e => e.target.open ? closed.delete(name) : closed.add(name), oncontextmenu: e => playlistMenu(e, name) },
-    el("summary", {}, name || "Sem playlist", " ", el("small", {}, count(items.length))),
+    el("summary", { onkeydown: e => { if (e.key === "F2" && name) { e.preventDefault(); renamePlaylist(name); } } },
+      name || "Sem playlist", " ", el("small", {}, count(items.length))),
     el("ul", {}, ...items.map(v => {
-      const button = el("button", { id: "v" + v.id, title: v.name, onclick: () => select(v.id), oncontextmenu: e => videoMenu(e, v.id) },
+      const button = el("button", { id: "v" + v.id, title: v.name, onclick: () => select(v.id), oncontextmenu: e => videoMenu(e, v.id), onkeydown: e => videoKeys(e, v.id) },
         el("span", {}, v.name), el("span", { className: "state " + v.status }, stateText(v)));
       button.setAttribute("aria-current", v.id === selected);
       return el("li", {}, button);
@@ -631,17 +643,14 @@ $("#edit-playlist").onchange = () => {
 $("#edit-video form").onsubmit = async e => {
   if (e.submitter?.value !== "save") return;  // Cancelar só fecha
   e.preventDefault();
-  const v = videos.find(v => v.id === selected), isNew = $("#edit-playlist").value === NEW;
+  const isNew = $("#edit-playlist").value === NEW;
   const course = isNew ? $("#edit-new").value.trim() : $("#edit-playlist").value;
   if (isNew && !course) {
     $("#edit-notice").textContent = "Dê um nome para a playlist.";
     return $("#edit-new").focus();
   }
-  // manda a playlist inteira na ordem atual, para os outros vídeos não mudarem de lugar
-  const lessons = videos.filter(x => x.course === v.course)
-    .map(x => x.id === v.id ? { id: x.id, name: $("#edit-name").value, course } : { id: x.id, name: x.name, course: x.course });
   try {
-    await api("organize", json(lessons));
+    await saveVideo(selected, { name: $("#edit-name").value, course });
     $("#edit-video").close();
     refresh();
   } catch (err) { $("#edit-notice").textContent = err.message; }
@@ -657,23 +666,49 @@ document.querySelectorAll("section .delete:not(#delete-playlist)").forEach(butto
   refresh();
 });
 
-// ---------- menu do clique direito (ou tecla Menu / Shift+F10) ----------
+// ---------- atalhos: menu do clique direito (ou tecla Menu / Shift+F10) e teclas ----------
 
-let opener;
-function openMenu(e, title, items) {  // items: [texto, ação, perigosa?]; false fica de fora
+// manda a playlist inteira na ordem atual, para os outros vídeos não mudarem de lugar
+function saveVideo(id, changes) {
+  const v = videos.find(v => v.id === id);
+  return api("organize", json(videos.filter(x => x.course === v.course)
+    .map(({ id: x, name, course }) => ({ id: x, name, course, ...(x === id && changes) }))));
+}
+const quick = promise => promise.catch(err => alert(err.message)).then(refresh);
+const onPage = (id, what) => () => { select(id); document.querySelector(`section:not([hidden]) ${what}`).click(); };  // mesma ação do botão da tela
+
+function swap(id, step) {  // troca o vídeo de lugar com o vizinho de cima (-1) ou de baixo (+1)
+  const v = videos.find(v => v.id === id), group = videos.filter(x => x.course === v?.course), i = group.indexOf(v);
+  if (!v || !group[i + step]) return;
+  [group[i], group[i + step]] = [group[i + step], group[i]];
+  quick(api("organize", json(group.map(({ id, name, course }) => ({ id, name, course })))));
+}
+
+let opener, spot;
+function openMenu(e, title, items) {
   if (e.defaultPrevented) return;  // o menu do vídeo já abriu; não abre também o da playlist em volta
   e.preventDefault();
-  const menu = $("#menu");
   opener = e.target.closest("button, summary");
-  menu.ariaLabel = title;
-  menu.replaceChildren(...items.filter(Boolean).map(([text, action, danger]) =>
-    el("button", { role: "menuitem", className: danger ? "danger" : "", onclick: () => { menu.hidePopover(); action(); } }, text)));
-  menu.showPopover();
   const box = opener.getBoundingClientRect();  // pelo teclado não há posição do mouse: abre junto do item
-  const x = e.clientX || box.left + 12, y = e.clientY || box.bottom;
-  menu.style.left = Math.max(8, Math.min(x, innerWidth - menu.offsetWidth - 8)) + "px";
-  menu.style.top = Math.max(8, Math.min(y, innerHeight - menu.offsetHeight - 8)) + "px";
-  menu.firstChild.focus();
+  spot = [e.clientX || box.left + 12, e.clientY || box.bottom];
+  $("#menu").showPopover();
+  fillMenu(title, items);
+}
+
+// items: [texto, ação ou lista de subitens, perigosa?, tecla]; false fica de fora
+function fillMenu(title, items, parent) {  // parent: [título, itens] do menu anterior, para "Voltar"
+  const menu = $("#menu");
+  menu.ariaLabel = title;
+  menu.replaceChildren(...items.filter(Boolean).map(([text, action, danger, key]) =>
+    el("button", { role: "menuitem", className: danger ? "danger" : "", onclick() {
+      if (Array.isArray(action)) return fillMenu(text, action, [title, items]);  // submenu abre no mesmo lugar
+      menu.hidePopover();
+      action();
+    } }, text, key ? el("kbd", {}, key) : "")));
+  if (parent) menu.prepend(el("button", { role: "menuitem", onclick: () => fillMenu(...parent) }, "← Voltar"));
+  menu.style.left = Math.max(8, Math.min(spot[0], innerWidth - menu.offsetWidth - 8)) + "px";
+  menu.style.top = Math.max(8, Math.min(spot[1], innerHeight - menu.offsetHeight - 8)) + "px";
+  menu.children[parent ? 1 : 0].focus();
 }
 $("#menu").onkeydown = e => {
   const items = [...$("#menu").children], i = items.indexOf(document.activeElement);
@@ -690,33 +725,59 @@ $("#menu").ontoggle = e => {  // ao fechar, o foco volta para o item clicado (a 
 
 function videoMenu(e, id) {
   const v = videos.find(v => v.id === id), group = videos.filter(x => x.course === v.course), i = group.indexOf(v);
-  const onPage = what => () => { select(id); document.querySelector(`section:not([hidden]) ${what}`).click(); };  // mesma ação do botão da tela
+  const others = [...new Set(videos.map(x => x.course))].filter(c => c && c !== v.course);
   openMenu(e, `Opções de ${v.name}`, [
     ["Abrir", () => select(id)],
-    ["Renomear ou mover", onPage(".edit-video")],
-    i > 0 && ["Subir na lista", () => swap(id, -1)],
-    i < group.length - 1 && ["Descer na lista", () => swap(id, 1)],
+    ["Renomear…", onPage(id, ".edit-video"), false, "F2"],
+    ["Mover para…", [
+      ...others.map(c => [c, () => quick(saveVideo(id, { course: c }))]),
+      v.course && ["Tirar da playlist", () => quick(saveVideo(id, { course: "" }))],
+      ["Nova playlist…", () => { onPage(id, ".edit-video")(); $("#edit-playlist").value = NEW; $("#edit-playlist").onchange(); }],
+    ]],
+    i > 0 && ["Subir na lista", () => swap(id, -1), false, "Alt+↑"],
+    i < group.length - 1 && ["Descer na lista", () => swap(id, 1), false, "Alt+↓"],
     v.status === "ready" && ["Baixar vídeo dublado", () => el("a", { href: `/api/videos/${id}/dubbed.mp4?download=true`, download: "" }).click()],
-    v.status === "error" && ["Tentar de novo", onPage("#retry")],
-    [v.status === "ready" || v.status === "error" ? "Excluir vídeo" : "Cancelar tradução", onPage(".delete"), true],
+    v.status === "error" && ["Tentar de novo", onPage(id, "#retry")],
+    [v.status === "ready" || v.status === "error" ? "Excluir vídeo" : "Cancelar tradução", onPage(id, ".delete"), true],
   ]);
-}
-
-async function swap(id, step) {  // troca o vídeo de lugar com o vizinho de cima (-1) ou de baixo (+1)
-  const v = videos.find(v => v.id === id), group = videos.filter(x => x.course === v?.course), i = group.indexOf(v);
-  if (!v || !group[i + step]) return;
-  [group[i], group[i + step]] = [group[i + step], group[i]];
-  await api("organize", json(group.map(({ id, name, course }) => ({ id, name, course })))).catch(err => alert(err.message));
-  refresh();
 }
 
 function playlistMenu(e, name) {
   openMenu(e, `Opções de ${name || "Sem playlist"}`, [
     ["Adicionar vídeos", () => startAdding(name)],
+    name && ["Renomear…", () => renamePlaylist(name), false, "F2"],
     [name ? "Editar playlist" : "Organizar", () => organize(name)],
     name && ["Excluir playlist", () => { organize(name); $("#delete-playlist").click(); }, true],
   ]);
 }
+
+function videoKeys(e, id) {  // F2 renomeia; Alt+↑ e Alt+↓ mudam a ordem
+  if (e.key === "F2") onPage(id, ".edit-video")();
+  else if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) swap(id, e.key === "ArrowUp" ? -1 : 1);
+  else return;
+  e.preventDefault();
+}
+
+let renaming;
+function renamePlaylist(name) {
+  renaming = name;
+  $("#rename-name").value = name;
+  $("#rename-notice").textContent = "";
+  $("#rename-playlist").showModal();
+  $("#rename-name").select();
+}
+$("#rename-playlist form").onsubmit = async e => {
+  if (e.submitter?.value !== "save") return;  // Cancelar só fecha
+  e.preventDefault();
+  const name = $("#rename-name").value.trim();
+  if (!name) return $("#rename-notice").textContent = "Dê um nome para a playlist.";
+  try {  // na mesma ordem; se o nome já existe, os vídeos entram no fim daquela playlist
+    await api("organize", json(videos.filter(v => v.course === renaming).map(v => ({ id: v.id, name: v.name, course: name }))));
+    if (closed.delete(renaming)) closed.add(name);
+    $("#rename-playlist").close();
+    refresh();
+  } catch (err) { $("#rename-notice").textContent = err.message; }
+};
 
 (async () => {
   languages = await api("languages");
