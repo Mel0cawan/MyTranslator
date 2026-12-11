@@ -12,12 +12,13 @@ import webbrowser
 from pathlib import Path
 
 import uvicorn
-from fastapi import Body, Depends, FastAPI, HTTPException, Request
+from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.requests import ClientDisconnect
 
-from pipeline import LANGUAGES, ROOT, UserError, list_link, process, save
+from live import listen
+from pipeline import LANGUAGES, ROOT, UserError, check_tools, list_link, process, save
 
 PORT = 8765
 URL = f"http://127.0.0.1:{PORT}"
@@ -27,6 +28,9 @@ FILES = {"original.mp4", "dubbed.mp4", "original.vtt", "translated.vtt", "transl
 jobs: dict[str, dict] = {}
 todo: queue.Queue[str] = queue.Queue()
 saving = threading.Lock()  # o worker e a tela Organizar podem gravar o mesmo job.json
+gpu = threading.Lock()  # a placa de vídeo é uma só: tradução de vídeos e legenda ao vivo se revezam
+live = {"on": False, "status": "", "error": "", "target": "", "lines": []}  # só na memória, nunca no disco
+live_stop = threading.Event()
 
 
 class Cancelled(Exception):
@@ -86,17 +90,18 @@ def worker():
                 raise Cancelled
             job.update(step=step, progress=round(fraction, 3), **data)
 
-        job["status"] = "processing"
-        try:
-            process(VIDEOS / video_id, job, report)
-            job["status"] = "ready"
-        except Cancelled:
-            pass
-        except UserError as e:
-            job.update(status="error", error=str(e))
-        except Exception as e:
-            traceback.print_exc()
-            job.update(status="error", error=f"Esta etapa falhou. Tente de novo. Detalhe técnico: {str(e)[:300]}")
+        with gpu:  # com a legenda ao vivo ligada, o vídeo espera na fila
+            job["status"] = "processing"
+            try:
+                process(VIDEOS / video_id, job, report)
+                job["status"] = "ready"
+            except Cancelled:
+                pass
+            except UserError as e:
+                job.update(status="error", error=str(e))
+            except Exception as e:
+                traceback.print_exc()
+                job.update(status="error", error=f"Esta etapa falhou. Tente de novo. Detalhe técnico: {str(e)[:300]}")
         if video_id in jobs:
             save_job(job)
         else:
@@ -216,6 +221,51 @@ def get_file(video_id: str, file: str, download: bool = False):
         raise HTTPException(404)
     name = f"{job['name']} ({LANGUAGES[job['target']][0]}){path.suffix}" if download else None
     return FileResponse(path, filename=name)
+
+
+def run_live(target):
+    try:
+        listen(target, live_stop, live)
+    except UserError as e:
+        live["error"] = str(e)
+    except Exception as e:
+        traceback.print_exc()
+        live["error"] = f"A legenda ao vivo parou. Ligue de novo. Detalhe técnico: {str(e)[:300]}"
+    finally:
+        live.update(on=False, status="")
+        gpu.release()
+
+
+@app.get("/api/live")
+def live_state(response: Response):
+    response.headers["Cache-Control"] = "no-store"  # o navegador não guarda o texto da aula no disco
+    return live
+
+
+@app.post("/api/live")
+def live_start(target: str = Body(embed=True)):
+    if target not in LANGUAGES:
+        raise HTTPException(422)
+    if live["on"]:
+        raise HTTPException(409, "A legenda ao vivo ainda está desligando. Espere um instante e tente de novo.")
+    if not gpu.acquire(blocking=False):
+        raise HTTPException(409, "Um vídeo está sendo traduzido agora, e os dois usam a placa de vídeo. "
+                                 "Ligue a legenda ao vivo quando ele terminar, ou cancele a tradução.")
+    try:
+        check_tools()
+    except UserError as e:
+        gpu.release()
+        raise HTTPException(422, str(e))
+    live_stop.clear()
+    live.update(on=True, status="loading", error="", target=target, lines=[])
+    threading.Thread(target=run_live, args=(target,), daemon=True).start()
+
+
+@app.delete("/api/live")
+def live_end():
+    if live["on"]:
+        live["status"] = "stopping"
+        live_stop.set()
 
 
 def open_window():

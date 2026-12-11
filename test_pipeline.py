@@ -101,6 +101,44 @@ def test_link_errors_explain_protected_sites():
     assert other.startswith("Não foi possível abrir esse link.") and "Unsupported URL" in other
 
 
+def test_live_cuts_at_pauses_with_3_to_6_seconds_of_speech():
+    from live import RATE, chunk_end
+    s = lambda a, b: {"start": int(a * RATE), "end": int(b * RATE)}  # trecho com fala, em segundos
+    assert chunk_end([], 5 * RATE) is None
+    assert chunk_end([s(0, 1), s(1.4, 2.5)], int(2.5 * RATE)) is None  # ainda falando, menos de 3 s
+    # a pausa em 1 s deixaria um pedaço curto demais; a de 3,5 s serve; o último trecho ainda não terminou
+    assert chunk_end([s(0, 1), s(1.4, 3.5), s(3.9, 4.2)], int(4.2 * RATE)) == int(3.5 * RATE)
+    assert chunk_end([s(0, 3.2), s(3.6, 5.5), s(5.9, 7)], 7 * RATE) == int(5.5 * RATE)  # a mais tardia até 6 s
+    # frase curta: aparece depois de 0,8 s de silêncio, sem esperar mais fala
+    assert chunk_end([s(0.5, 1.5)], int(2.2 * RATE)) is None
+    assert chunk_end([s(0.5, 1.5)], int(2.4 * RATE)) == int(1.5 * RATE)
+    # fala corrida além de 6 s: a última pausa antes disso; sem pausa nenhuma, corta em 6 s
+    assert chunk_end([s(0, 2), s(2.3, 7)], 7 * RATE) == 2 * RATE
+    assert chunk_end([s(1, 7.5)], int(7.5 * RATE)) == 7 * RATE
+
+
+def test_live_joins_a_piece_that_stops_mid_sentence_with_the_next():
+    from live import join
+    assert join("", "This is a full sentence.") == ("This is a full sentence.", "")
+    assert join("", "So what we are going to do") == ("", "So what we are going to do")
+    assert join("So what we are going to do", "is open the settings.") == (
+        "So what we are going to do is open the settings.", "")
+    assert join("first part", "second part") == ("first part second part", "")  # espera só um pedaço
+    assert join("half a sentence", "") == ("half a sentence", "")  # silêncio solta o que esperava
+    assert join("", "") == ("", "")
+
+
+def test_live_mode_is_refused_while_a_video_uses_the_gpu():
+    import app
+    from fastapi import HTTPException
+    with app.gpu:  # o worker segura a placa enquanto traduz um vídeo
+        try:
+            app.live_start("pt")
+            raise AssertionError("ligou com a placa ocupada")
+        except HTTPException as e:
+            assert e.status_code == 409 and "traduzido" in e.detail and not app.live["on"]
+
+
 if __name__ == "__main__":
     for name, test in list(globals().items()):
         if name.startswith("test_"):

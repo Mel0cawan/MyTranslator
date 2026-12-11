@@ -121,6 +121,16 @@ video::cue { background: rgb(0 0 0 / .78); color: #fff; }
 #lessons li { display: grid; grid-template-columns: 1.6em 1fr minmax(8em, 15em) auto auto; gap: 8px; align-items: center; counter-increment: video; }
 #lessons li::before { content: counter(video); text-align: right; font-family: var(--titulo); color: var(--giz-apagado); }
 
+/* legenda ao vivo */
+#live { padding: 28px clamp(20px, 3vw, 36px); display: grid; gap: 22px; }
+#live-lines { list-style: none; padding: 0; display: grid; gap: 14px; max-height: 52vh; overflow-y: auto; }
+#live-lines:empty { display: none; }
+#live-lines b { display: block; font: 600 19px/1.35 var(--titulo); }
+#live-lines small { color: var(--giz-apagado); }
+/* janela da legenda, que fica na frente de tudo; a linha anterior aparece menor e apagada */
+body.pip { display: flex; flex-direction: column; justify-content: flex-end; gap: 6px; height: 100vh; min-height: 0; padding: 10px 18px 14px; overflow: hidden; background: var(--lousa); color: var(--giz); font: 600 clamp(16px, 3.8vw, 28px)/1.3 var(--titulo); }
+body.pip p:not(:last-child) { color: var(--giz-apagado); font-size: .72em; }
+
 /* confirmação de exclusão */
 dialog { margin: auto; max-width: min(460px, 92vw); border: 0; border-radius: 12px; padding: 28px; background: var(--folha); color: var(--tinta); }
 dialog::backdrop { background: rgb(20 37 30 / .55); }
@@ -159,6 +169,7 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
   <div class="start">
     <button id="new" class="primary">Traduzir vídeos</button>
     <button id="create" class="ghost">Nova playlist</button>
+    <button id="live-open" class="ghost">Legenda ao vivo</button>
   </div>
   <nav id="list" aria-label="Suas playlists"></nav>
   <p id="tip" hidden>Dica: clique com o botão direito em um vídeo ou playlist para ver os atalhos.</p>
@@ -216,6 +227,23 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
         <button type="button" id="delete-playlist" class="plain delete">Excluir playlist</button>
       </div>
     </form>
+  </section>
+
+  <section id="page-live" hidden>
+    <h2>Legenda ao vivo</h2>
+    <div id="live" class="board">
+      <p class="help">Assista à aula em outro programa ou site, como a Udemy no navegador: o MyTranslator ouve o som do computador e mostra a tradução numa janela que fica na frente de tudo, alguns segundos depois da fala, sem gravar nem baixar nada.</p>
+      <div class="row">
+        <label class="field">Traduzir para <select id="live-target"></select></label>
+        <div class="actions">
+          <button id="live-start" class="primary">Ligar legenda</button>
+          <button id="live-stop" class="primary" hidden>Desligar legenda</button>
+          <button id="live-window" class="ghost" hidden>Abrir janela da legenda</button>
+        </div>
+      </div>
+      <p id="live-status" class="notice" role="status"></p>
+      <ol id="live-lines" aria-label="O que foi dito, traduzido"></ol>
+    </div>
   </section>
 
   <section id="page-work" hidden>
@@ -362,8 +390,9 @@ function render() {
   fillPlaylists([...playlists.keys()].filter(Boolean));
 
   const v = videos.find(v => v.id === selected);
+  $("#page-live").hidden = !liveOpen;
   $("#page-playlist").hidden = editing === null;
-  $("#page-new").hidden = !!v || editing !== null;
+  $("#page-new").hidden = !!v || editing !== null || liveOpen;
   $("#page-work").hidden = !v || v.status === "ready";
   $("#page-play").hidden = v?.status !== "ready";
   if (v?.status !== "ready") stop();
@@ -384,6 +413,7 @@ function work(v) {
     return item;
   }));
   const message = v.status === "error" ? v.error
+    : v.status === "queued" && live.on ? "Na fila. Começa quando a legenda ao vivo for desligada, porque as duas usam a placa de vídeo."
     : v.status === "queued" ? "Na fila. Começa assim que o vídeo anterior terminar."
     : `${DOING[v.step]} Você pode adicionar outros vídeos enquanto espera.`;
   if ($("#status").textContent !== message) $("#status").textContent = message;
@@ -439,8 +469,72 @@ function select(id) {
   if (id !== selected) stop();
   selected = id;
   editing = null;
+  liveOpen = false;
   render();
 }
+
+// ---------- legenda ao vivo ----------
+
+let live = { on: false, lines: [] }, liveOpen = false, liveTimer, liveShown, pip;
+const LIVE_STATUS = {
+  loading: "Preparando o reconhecimento de fala e o tradutor. Leva alguns segundos.",
+  listening: "Ouvindo. Dê play na aula: cada fala aparece traduzida alguns segundos depois.",
+  stopping: "Desligando…",
+};
+
+async function pollLive() {
+  clearTimeout(liveTimer);
+  try { live = await api("live"); }
+  catch (e) { live = { on: false, lines: live.lines, error: e.message }; }
+  showLive();
+  if (live.on) liveTimer = setTimeout(pollLive, 700);
+}
+
+function showLive() {
+  $("#live-open").textContent = live.on ? "Legenda ao vivo: ligada" : "Legenda ao vivo";
+  $("#live-start").hidden = live.on;
+  $("#live-stop").hidden = !live.on;
+  $("#live-window").hidden = !live.on || !!pip || !window.documentPictureInPicture;
+  $("#live-target").disabled = live.on;
+  if (live.on) $("#live-target").value = live.target;
+  $("#live-status").textContent = live.error || LIVE_STATUS[live.status] || "";
+  if (!live.on) pip?.close();
+  if (liveShown === JSON.stringify(live.lines)) return;  // nada novo: não mexe na rolagem
+  liveShown = JSON.stringify(live.lines);
+  const list = $("#live-lines"), atEnd = list.scrollTop + list.clientHeight >= list.scrollHeight - 40;
+  list.replaceChildren(...live.lines.map(l => el("li", {},
+    el("b", {}, l.translation ?? "…"), l.translation === l.text ? "" : el("small", {}, l.text))));
+  if (atEnd) list.scrollTop = list.scrollHeight;  // acompanha a fala, a não ser que você tenha subido para reler
+  const last = live.lines.filter(l => l.translation).slice(-2);
+  pip?.document.body.replaceChildren(...(last.length ? last.map(l => el("p", {}, l.translation)) : [el("p", {}, "A tradução aparece aqui.")]));
+}
+
+// janela que fica na frente de tudo (Picture-in-Picture do Edge); só abre logo depois de um clique
+async function openPip() {
+  if (!window.documentPictureInPicture || pip) return;
+  pip = await documentPictureInPicture.requestWindow({ width: 760, height: 200 });
+  pip.document.head.append($("style").cloneNode(true));
+  pip.document.body.className = "pip";
+  pip.document.body.append(el("p", {}, "A tradução aparece aqui."));
+  pip.onpagehide = () => { pip = null; showLive(); };
+  liveShown = null;  // a próxima atualização preenche a janela
+}
+
+$("#live-open").onclick = () => { select(null); liveOpen = true; render(); pollLive(); };
+$("#live-start").onclick = async () => {
+  // a janela é pedida já no clique: depois de esperar o servidor, o Edge pode recusar
+  const opening = openPip().catch(() => {});  // sem a janela, a legenda continua na lista desta tela
+  try { await api("live", json({ target: $("#live-target").value })); }
+  catch (e) {
+    await opening;
+    pip?.close();
+    return $("#live-status").textContent = e.message;
+  }
+  await opening;
+  pollLive();
+};
+$("#live-stop").onclick = async () => { await api("live", { method: "DELETE" }).catch(() => {}); pollLive(); };
+$("#live-window").onclick = () => openPip().then(showLive).catch(() => {});
 
 // ---------- traduzir vídeos e nova playlist ----------
 
@@ -782,6 +876,8 @@ $("#rename-playlist form").onsubmit = async e => {
 (async () => {
   languages = await api("languages");
   $("#target").append(...Object.entries(languages).map(([code, name]) => el("option", { value: code }, name)));
+  $("#live-target").append(...Object.entries(languages).map(([code, name]) => el("option", { value: code }, name)));
+  pollLive();  // a legenda pode ter ficado ligada de antes de a janela ser reaberta
   choices($("#voice"), [["f", "Feminina"], ["m", "Masculina"]], "f");
   tidy();
   await refresh();
