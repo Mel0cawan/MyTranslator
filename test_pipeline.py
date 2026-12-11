@@ -64,11 +64,30 @@ def test_shorten_rewrites_only_lines_that_do_not_fit():
     assert "Rewrite with about 4 words." in asked[0]  # 6 palavras * (2 s livres * 1.1 / 3 s de fala)
 
 
-def test_lessons_in_natural_order():
-    from app import lesson_order
-    names = ["Aula 10", "aula 2", "Aula 1 - Intro", "Bônus", "2. Variáveis", "10. Fim", "x²"]
-    assert sorted(names, key=lambda n: lesson_order({"name": n})) == [
-        "2. Variáveis", "10. Fim", "Aula 1 - Intro", "aula 2", "Aula 10", "Bônus", "x²"]
+def test_organize_renames_reorders_and_moves_lessons():
+    import json
+    import app
+    from fastapi import HTTPException
+    with tempfile.TemporaryDirectory() as folder:
+        app.VIDEOS, real = Path(folder), app.VIDEOS
+        try:
+            for i, (name, course) in enumerate([("a", "A"), ("b", "A"), ("c", "A"), ("x", "B"), ("s", "")]):
+                (app.VIDEOS / name).mkdir()
+                app.jobs[name] = {"id": name, "name": name, "course": course, "order": app.next_order(course), "created": i}
+            try:
+                app.organize([app.Lesson(id="a", name="novo", course="C"), app.Lesson(id="b", name=" ", course="C")])
+                raise AssertionError("aceitou aula sem nome")
+            except HTTPException as e:
+                assert e.status_code == 422 and app.jobs["a"]["name"] == "a"  # nada foi salvo
+            # curso A vira C, com a ordem invertida, e a aula b vai para o fim do curso B
+            app.organize([app.Lesson(id="c", name=" Intro ", course="C"), app.Lesson(id="b", name="b", course="B"),
+                          app.Lesson(id="a", name="a", course="C")])
+            assert [(j["course"], j["name"]) for j in app.list_videos()] == [
+                ("B", "x"), ("B", "b"), ("C", "Intro"), ("C", "a"), ("", "s")]
+            assert json.loads((app.VIDEOS / "c" / "job.json").read_text("utf-8"))["name"] == "Intro"
+        finally:
+            app.VIDEOS = real
+            app.jobs.clear()
 
 
 if __name__ == "__main__":

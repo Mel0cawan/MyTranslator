@@ -5,7 +5,7 @@ Traduz vídeos de aulas para outro idioma, com legenda e voz dublada.
 ## Usar
 
 1. Deixe o Ollama aberto e dê dois cliques em `MyTranslator.bat`.
-2. Arraste os vídeos para a janela, ou cole o link de um vídeo ou de uma playlist inteira.
+2. Escolha o curso (ou digite um nome novo) e arraste os vídeos para a janela, ou cole links, um por linha. Vários links, ou uma playlist, viram um curso na ordem em que aparecem. Em **Organizar curso**, na lista lateral, você renomeia o curso e as aulas, muda a ordem e move aulas entre cursos.
 3. Quando terminar, assista ali mesmo, alternando voz e legenda, ou baixe o MP4 dublado e a legenda SRT. Cada aula continua de onde você parou.
 
 Se fechar o programa no meio, ele continua de onde parou na próxima vez.

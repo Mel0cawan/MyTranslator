@@ -80,23 +80,23 @@ def check_tools():
 
 
 def list_link(url):
-    """Devolve (nome, link) de cada vídeo: um só, ou todos de uma playlist, na ordem dela, sem baixar nada."""
+    """Devolve o nome da playlist ("" para vídeo único) e (nome, link) de cada vídeo, na ordem, sem baixar nada."""
     if not shutil.which("yt-dlp"):
         raise UserError("O yt-dlp não foi encontrado. Instale-o para usar links.")
     try:
         # --no-playlist: um vídeo aberto dentro de uma playlist traz só ele; o link da playlist traz todos
         out = run("yt-dlp", "--flat-playlist", "--no-playlist", "--quiet", "--no-warnings", "--encoding", "utf-8",
-                  "--print", "%(webpage_url|)s\t%(url|)s\t%(title)s", "--", url)
+                  "--print", "%(webpage_url|)s\t%(url|)s\t%(playlist_title|)s\t%(title)s", "--", url)
     except RuntimeError as e:
         raise UserError(f"Não foi possível abrir esse link. Confira se ele abre no navegador. ({str(e)[-200:]})")
-    entries = [line.split("\t", 2) for line in out.decode("utf-8", errors="replace").splitlines() if line.count("\t") >= 2]
+    entries = [line.split("\t", 3) for line in out.decode("utf-8", errors="replace").splitlines() if line.count("\t") >= 3]
     if not entries:
         raise UserError("Nenhum vídeo foi encontrado nesse link.")
     if len(entries) == 1:  # vídeo único: o link da página, porque o link direto do arquivo expira
-        page, file, title = entries[0]
-        return [(title, page or file)]
+        page, file, _, title = entries[0]
+        return "", [(title, page or file)]
     # numa playlist, o link de cada item é o url; o webpage_url pode ser o da própria playlist
-    return [(f"{n}. {title}", file or page) for n, (page, file, title) in enumerate(entries, 1)]
+    return entries[0][2], [(title, file or page) for page, file, _, title in entries]
 
 
 def download(url, folder):

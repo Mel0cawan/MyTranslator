@@ -1,7 +1,6 @@
 """Servidor local: recebe os vídeos, processa um por vez e entrega a interface."""
 import json
 import queue
-import re
 import shutil
 import socket
 import subprocess
@@ -15,6 +14,7 @@ from pathlib import Path
 import uvicorn
 from fastapi import Body, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from starlette.requests import ClientDisconnect
 
 from pipeline import LANGUAGES, ROOT, UserError, list_link, process, save
@@ -26,6 +26,7 @@ FILES = {"original.mp4", "dubbed.mp4", "original.vtt", "translated.vtt", "transl
 
 jobs: dict[str, dict] = {}
 todo: queue.Queue[str] = queue.Queue()
+saving = threading.Lock()  # o worker e a tela Organizar podem gravar o mesmo job.json
 
 
 class Cancelled(Exception):
@@ -42,7 +43,8 @@ app = FastAPI(dependencies=[Depends(local_only)], docs_url=None, redoc_url=None,
 
 
 def save_job(job):
-    save(VIDEOS / job["id"] / "job.json", json.dumps(job, ensure_ascii=False))
+    with saving:
+        save(VIDEOS / job["id"] / "job.json", json.dumps(job, ensure_ascii=False))
 
 
 def enqueue(job):
@@ -53,10 +55,17 @@ def enqueue(job):
     return job
 
 
-def new_job(name, target, voice, **extra):
+def new_job(name, target, voice, course, **extra):
     if target not in LANGUAGES or voice not in ("f", "m"):
         raise HTTPException(422)
-    return {"id": uuid.uuid4().hex, "name": name, "target": target, "voice": voice, "created": time.time(), **extra}
+    course = course.strip()[:200]
+    return {"id": uuid.uuid4().hex, "name": name.strip()[:200] or "Aula sem nome", "course": course,
+            "order": next_order(course), "target": target, "voice": voice, "created": time.time(), **extra}
+
+
+def next_order(course):
+    """Posição logo depois da última aula do curso."""
+    return max((j["order"] for j in jobs.values() if j["course"] == course), default=-1) + 1
 
 
 def find(video_id):
@@ -100,7 +109,10 @@ def restore():
     saved = []
     for folder in VIDEOS.iterdir():
         if (folder / "job.json").exists():
-            saved.append(json.loads((folder / "job.json").read_text("utf-8")))
+            job = json.loads((folder / "job.json").read_text("utf-8"))
+            job.setdefault("course", "")  # aulas de antes dos cursos
+            job.setdefault("order", 0)
+            saved.append(job)
         else:
             shutil.rmtree(folder, ignore_errors=True)
     for job in sorted(saved, key=lambda j: j["created"]):
@@ -121,18 +133,14 @@ def languages():
 
 @app.get("/api/videos")
 def list_videos():
-    return sorted(jobs.values(), key=lesson_order)
-
-
-def lesson_order(job):
-    """Ordem natural do nome: "Aula 2" vem antes de "Aula 10"."""
-    return [int(part) if part.isdecimal() else part.lower() for part in re.split(r"(\d+)", job["name"])]
+    # cursos em ordem alfabética, "Sem curso" no fim; aulas na ordem escolhida
+    return sorted(jobs.values(), key=lambda j: (j["course"] == "", j["course"].lower(), j["order"], j["created"]))
 
 
 @app.post("/api/videos")
-async def upload(request: Request, name: str, target: str, voice: str):
+async def upload(request: Request, name: str, target: str, voice: str, course: str = ""):
     # shortcut: copia o vídeo para a pasta do programa; usar o caminho original se o espaço em disco apertar
-    job = new_job(Path(name).stem, target, voice)
+    job = new_job(Path(name).stem, target, voice, course)
     folder = VIDEOS / job["id"]
     folder.mkdir()
     try:
@@ -146,19 +154,40 @@ async def upload(request: Request, name: str, target: str, voice: str):
 
 
 @app.post("/api/links")
-def add_link(url: str = Body(), target: str = Body(), voice: str = Body()):
+def add_link(url: str = Body(), target: str = Body(), voice: str = Body(), course: str = Body("")):
     if not url.startswith(("http://", "https://")):
         raise HTTPException(422, "Cole um link completo, começando com http.")
     try:
-        entries = list_link(url)
+        playlist, entries = list_link(url)
     except UserError as e:
         raise HTTPException(422, str(e))
     added = []
     for name, link in entries:
-        job = new_job(name, target, voice, url=link)
+        job = new_job(name, target, voice, course.strip() or playlist, url=link)
         (VIDEOS / job["id"]).mkdir()
         added.append(enqueue(job))
     return added
+
+
+class Lesson(BaseModel):
+    id: str
+    name: str
+    course: str
+
+
+@app.post("/api/organize")
+def organize(lessons: list[Lesson]):
+    """Grava a tela Organizar curso: nome, curso e posição de cada aula, na ordem recebida."""
+    for lesson in lessons:  # confere tudo antes, para não salvar pela metade
+        find(lesson.id)
+        if not lesson.name.strip():
+            raise HTTPException(422, "Toda aula precisa de um nome.")
+    for position, lesson in enumerate(lessons):
+        job, course = jobs[lesson.id], lesson.course.strip()[:200]
+        # quem muda de curso entra no fim do curso novo
+        order = position if course == job["course"] else next_order(course)
+        job.update(name=lesson.name.strip()[:200], course=course, order=order)
+        save_job(job)
 
 
 @app.post("/api/videos/{video_id}/retry")
