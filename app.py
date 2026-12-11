@@ -1,6 +1,7 @@
 """Servidor local: recebe os vídeos, processa um por vez e entrega a interface."""
 import json
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -18,13 +19,17 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.requests import ClientDisconnect
 
+from documents import DOCUMENTS, translate_document
+from images import translate_images
 from live import listen, program_name, programs
 from pipeline import LANGUAGES, ROOT, UserError, check_tools, list_link, process, save
 
 PORT = 8765
 URL = f"http://127.0.0.1:{PORT}"
 VIDEOS = ROOT / "videos"
-FILES = {"original.mp4", "dubbed.mp4", "original.vtt", "translated.vtt", "translated.srt"}
+FILES = re.compile(r"original\.mp4|dubbed\.mp4|(original|translated)\.vtt|translated\.srt|pages\.json"
+                   r"|(original|translated)-\d{1,5}\.png|translated\.(cbz|pdf|epub|docx|txt)")
+RUN = {"video": process, "image": translate_images, "document": translate_document}  # o tipo de cada tarefa da fila
 
 jobs: dict[str, dict] = {}
 todo: queue.Queue[str] = queue.Queue()
@@ -94,7 +99,7 @@ def worker():
         with gpu:  # com a legenda ao vivo ligada, o vídeo espera na fila
             job["status"] = "processing"
             try:
-                process(VIDEOS / video_id, job, report)
+                RUN[job.get("kind", "video")](VIDEOS / video_id, job, report)
                 job["status"] = "ready"
             except Cancelled:
                 pass
@@ -175,6 +180,55 @@ def add_link(url: str = Body(), target: str = Body(), voice: str = Body(), cours
     return added
 
 
+@app.post("/api/files")
+async def upload_files(request: Request, kind: str, target: str, name: str, sizes: str):
+    """Imagens e documentos. Várias imagens (as páginas de um capítulo) chegam juntas, uma depois da outra, e
+    sizes diz onde cada uma termina."""
+    try:
+        sizes = [int(s) for s in sizes.split(",")]
+    except ValueError:
+        raise HTTPException(422)
+    ext = Path(name).suffix.lower()
+    if kind not in RUN or kind == "video" or target not in LANGUAGES or not sizes:
+        raise HTTPException(422)
+    if min(sizes) < 1:
+        raise HTTPException(422, "O arquivo está vazio.")
+    if len(sizes) > 2000:
+        raise HTTPException(422, "Envie no máximo 2000 imagens de uma vez.")
+    if kind == "document" and (ext not in DOCUMENTS or len(sizes) > 1):
+        raise HTTPException(422, "Envie um PDF, EPUB, Word (.docx) ou texto (.txt).")
+    job = {"id": uuid.uuid4().hex, "kind": kind, "name": Path(name).stem.strip()[:200] or "Sem nome", "ext": ext,
+           "target": target, "course": "", "order": 0, "created": time.time()}
+    folder = VIDEOS / job["id"]
+    folder.mkdir()
+    left, index, out = list(sizes), 0, None
+    try:
+        async for chunk in request.stream():
+            while chunk:
+                if out is None or not left[index]:
+                    if out:
+                        out.close()
+                        index += 1
+                    if index == len(sizes):
+                        raise ValueError("chegou mais do que o combinado")
+                    out = open(folder / f"source-{index}", "wb")
+                part = chunk[:left[index]]
+                out.write(part)
+                left[index] -= len(part)
+                chunk = chunk[len(part):]
+        if index != len(sizes) - 1 or left[index]:
+            raise ValueError("chegou menos do que o combinado")
+    except (ClientDisconnect, OSError, ValueError) as e:
+        if out:
+            out.close()
+        shutil.rmtree(folder, ignore_errors=True)
+        if isinstance(e, ValueError):
+            raise HTTPException(422, "O envio chegou incompleto. Tente de novo.") from e
+        raise HTTPException(507, "Não foi possível copiar o arquivo. Confira o espaço livre no disco.") from e
+    out.close()
+    return enqueue(job)
+
+
 class Lesson(BaseModel):
     id: str
     name: str
@@ -218,10 +272,11 @@ def delete(video_id: str):
 def get_file(video_id: str, file: str, download: bool = False):
     job = find(video_id)
     path = VIDEOS / video_id / file
-    if file not in FILES or not path.exists():
+    if not FILES.fullmatch(file) or not path.exists():
         raise HTTPException(404)
-    name = f"{job['name']} ({LANGUAGES[job['target']][0]}){path.suffix}" if download else None
-    return FileResponse(path, filename=name)
+    page = re.fullmatch(r"translated-(\d+)\.png", file) if job.get("pages", 1) > 1 else None
+    name = f"{job['name']}{f' - página {page[1]}' if page else ''} ({LANGUAGES[job['target']][0]}){path.suffix}"
+    return FileResponse(path, filename=name if download else None)
 
 
 def run_live(target, pid):

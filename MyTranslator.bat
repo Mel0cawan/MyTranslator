@@ -2,11 +2,14 @@
 title MyTranslator
 cd /d "%~dp0"
 set PYTHONUTF8=1
-if not exist .venv\instalado (
-  echo Primeira vez: instalando componentes, cerca de 1,2 GB...
-  py -3 -m venv .venv || goto erro
+rem .venv\instalado guarda a lista ja instalada; se requirements.txt mudar, instala o que falta
+fc /b requirements.txt .venv\instalado >nul 2>&1 || (
+  echo Instalando componentes, cerca de 1,3 GB na primeira vez...
+  if not exist .venv\Scripts\python.exe (
+    py -3 -m venv .venv || goto erro
+  )
   .venv\Scripts\python -m pip install -r requirements.txt || goto erro
-  echo ok> .venv\instalado
+  copy /y requirements.txt .venv\instalado >nul
 )
 echo O MyTranslator esta aberto. Feche esta janela para encerrar.
 .venv\Scripts\python app.py || goto erro

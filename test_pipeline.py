@@ -151,6 +151,124 @@ def test_live_mode_is_refused_while_a_video_uses_the_gpu():
             assert e.status_code == 409 and "traduzido" in e.detail and not app.live["on"]
 
 
+def test_empty_translation_is_retried_without_context_and_loses_quotes():
+    replies, calls = iter(["", '"O gato comeu a chave!"']), []
+    real = pipeline.ollama
+    pipeline.ollama = lambda route, **body: calls.append(len(body["messages"])) or {"message": {"content": next(replies)}}
+    try:
+        previous = [{"text": "Where are my keys?", "translation": "Cadê minhas chaves?"}]
+        assert pipeline.translate_line("猫が鍵を食べた！", previous, "pt", "comic") == "O gato comeu a chave!"
+        assert calls == [4, 2]  # com o balão anterior, depois sozinho
+    finally:
+        pipeline.ollama = real
+
+
+def test_lines_of_one_bubble_become_one_block():
+    from images import group
+    # o que o detector achou numa tirinha de teste: 2 balões de 2 linhas, uma coluna em japonês e um "Meow." perto dela
+    lines = [[71, 64, 250, 87], [809, 56, 840, 255], [393, 75, 538, 96], [81, 92, 238, 115], [379, 102, 549, 125],
+             [698, 293, 754, 313]]
+    boxes = sorted(b["box"] for b in group(lines))
+    assert boxes == [[71, 64, 250, 115], [379, 75, 549, 125], [698, 293, 754, 313], [809, 56, 840, 255]]
+
+
+def test_all_caps_comic_text_is_translated_in_sentence_case():
+    from images import sentence_case
+    assert sentence_case("MEANWHILE, AT THE OLD LIGHTHOUSE... WHO IS THERE?") == "Meanwhile, at the old lighthouse... Who is there?"
+
+
+def test_translation_shrinks_until_it_fits_the_bubble():
+    from images import COMIC, FONTS, fit
+    area = [0, 0, 160, 60]
+    font, lines, line_height = fit("ONDE VOCÊ COLOCOU AS MINHAS CHAVES DE CASA?", area, FONTS / COMIC, 30, False)
+    assert font.size < 30 and len(lines) * line_height <= 60 and all(font.getlength(l) <= 160 for l in lines)
+    font, lines, _ = fit("猫が鍵を食べた", [0, 0, 40, 200], FONTS / "YuGothB.ttc", 30, True)  # japonês quebra em letras
+    assert len(lines) > 1 and all(font.getlength(l) <= 40 for l in lines)
+
+
+def test_documents_come_back_in_the_same_format_with_every_paragraph_translated():
+    import zipfile
+    import docx
+    import pymupdf
+    import documents
+    real, documents.translate_line = documents.translate_line, lambda text, previous, target, kind: f"PT {text}"
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+
+            def run(ext, write):
+                job = folder / ext.strip(".")
+                job.mkdir()
+                write(job / "source-0")
+                documents.translate_document(job, {"ext": ext, "target": "pt"}, lambda *a, **k: None)
+                return job / f"translated{ext}"
+
+            out = run(".txt", lambda f: f.write_bytes("Hello world.\n\n  12  \n\nSecond paragraph\nwraps here.".encode()))
+            assert out.read_text("utf-8") == "PT Hello world.\n\n12\n\nPT Second paragraph wraps here."
+
+            def word(f):
+                d = docx.Document()
+                d.add_heading("Chapter one", 1)
+                p = d.add_paragraph("Plain and ")
+                p.add_run("bold").bold = True
+                d.add_table(1, 1).cell(0, 0).text = "In a table"
+                d.save(f)
+            translated = docx.Document(run(".docx", word))
+            assert [p.text for p in translated.paragraphs] == ["PT Chapter one", "PT Plain and bold"]
+            assert translated.tables[0].cell(0, 0).text == "PT In a table"
+
+            def book(f):
+                with zipfile.ZipFile(f, "w") as z:
+                    z.writestr("mimetype", "application/epub+zip")
+                    z.writestr("OEBPS/c1.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Title</h1>'
+                               '<p>Some <em>nice</em> text<img src="a.png"/></p><div><p>Inner</p></div></body></html>')
+            with zipfile.ZipFile(run(".epub", book)) as z:
+                assert z.namelist()[0] == "mimetype" and z.getinfo("mimetype").compress_type == zipfile.ZIP_STORED
+                page = z.read("OEBPS/c1.xhtml").decode()
+            assert "<h1>PT Title</h1>" in page and '<p>PT Some nice text<img src="a.png"/></p>' in page and "PT Inner" in page
+
+            def pdf(f):
+                d = pymupdf.open()
+                d.new_page().insert_text((72, 72), "A sentence in English.", fontsize=12)
+                d.save(f)
+            assert "PT A sentence in English." in " ".join(pymupdf.open(run(".pdf", pdf))[0].get_text().split())
+            assert (folder / "pdf" / "translations.json").exists()  # o que já foi traduzido fica guardado para continuar
+    finally:
+        documents.translate_line = real
+
+
+def test_pages_sent_together_are_split_by_size():
+    import asyncio
+    import app
+    from fastapi import HTTPException
+
+    class Upload:
+        def __init__(self, *chunks):
+            self.chunks = chunks
+
+        async def stream(self):
+            for chunk in self.chunks:
+                yield chunk
+
+    with tempfile.TemporaryDirectory() as folder:
+        app.VIDEOS, real = Path(folder), app.VIDEOS
+        try:
+            job = asyncio.run(app.upload_files(Upload(b"abc", b"de", b"fg"), "image", "pt", "pag 1.png", "4,3"))
+            assert [(app.VIDEOS / job["id"] / f"source-{i}").read_bytes() for i in (0, 1)] == [b"abcd", b"efg"]
+            for chunks, sizes in (((b"abc",), "4"), ((b"abcdef",), "4")):  # faltando ou sobrando
+                try:
+                    asyncio.run(app.upload_files(Upload(*chunks), "image", "pt", "x.png", sizes))
+                    raise AssertionError("aceitou envio incompleto")
+                except HTTPException as e:
+                    assert e.status_code == 422
+            assert len(list(app.VIDEOS.iterdir())) == 1  # o envio que falhou não deixou pasta
+        finally:
+            app.VIDEOS = real
+            app.jobs.clear()
+            while not app.todo.empty():
+                app.todo.get()
+
+
 if __name__ == "__main__":
     for name, test in list(globals().items()):
         if name.startswith("test_"):

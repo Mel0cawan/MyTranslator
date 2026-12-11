@@ -124,11 +124,12 @@ video::cue { background: rgb(0 0 0 / .78); color: #fff; }
 /* menu inicial: cada forma de traduzir é um modo, e só o modo aberto aparece */
 body:not([data-mode=videos]) { grid-template-columns: 1fr; }
 body:not([data-mode=videos]) :is(aside, #page-new, #page-playlist, #page-work, #page-play),
-body:not([data-mode=home]) #home, body:not([data-mode=live]) #page-live { display: none !important; }
+body:not([data-mode=home]) #home, body:not([data-mode=live]) #page-live,
+body:not([data-mode=images]):not([data-mode=documents]) #page-files { display: none !important; }
 #home { max-width: 980px; min-height: calc(100vh - 80px); align-content: center; gap: 28px; }
 #home h1 { font-size: 34px; }
 #home > p { color: var(--tinta-fraca); font-size: 17px; margin-top: -18px; }
-#modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }
+#modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 20px; }
 .mode { display: grid; grid-template-rows: auto 1fr auto; gap: 10px; min-height: 230px; padding: 28px 32px; text-decoration: none; transition: transform .15s; }
 .mode:hover { transform: translateY(-3px); box-shadow: inset 0 -5px 0 var(--amarelo); }
 .mode h2 { font-size: 30px; }
@@ -148,6 +149,28 @@ aside .back { margin: -12px 12px 0; }
 /* janela da legenda, que fica na frente de tudo; a linha anterior aparece menor e apagada */
 body.pip { display: flex; flex-direction: column; justify-content: flex-end; gap: 6px; height: 100vh; min-height: 0; padding: 10px 18px 14px; overflow: hidden; background: var(--lousa); color: var(--giz); font: 600 clamp(16px, 3.8vw, 28px)/1.3 var(--titulo); }
 body.pip p:not(:last-child) { color: var(--giz-apagado); font-size: .72em; }
+
+/* traduzir imagens e documentos: a mesma tela, com textos de cada modo */
+#files-add { padding: 28px clamp(20px, 3vw, 36px); display: grid; gap: 18px; }
+#files-add.over { outline: 3px dashed var(--amarelo); outline-offset: -12px; }
+#files-target { font-family: var(--titulo); font-size: 18px; }
+#uploads { list-style: none; padding: 0; display: grid; gap: 10px; }
+#uploads li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 24px; align-items: center; padding: 14px 20px; background: var(--folha); border: 1px solid var(--linha); border-radius: 12px; }
+#uploads b { font: 600 17px var(--titulo); overflow-wrap: anywhere; }
+#uploads small { display: block; color: var(--tinta-fraca); overflow-wrap: anywhere; }
+#uploads small.error { color: var(--erro); }
+#uploads .bar { grid-column: 1 / -1; background: var(--parede); }
+#uploads .bar i { background: var(--lousa); }
+#viewer { display: grid; gap: 16px; }
+#viewer-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 40px; padding: 10px 24px; }
+.pager { display: flex; align-items: center; gap: 14px; font: 17px var(--titulo); }
+.pager .icon:disabled { opacity: .35; cursor: default; }
+#viewer-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
+#page-img { display: block; max-width: 100%; max-height: calc(100vh - 230px); margin: 0 auto; background: #fff; border-radius: 6px; box-shadow: 0 2px 12px rgb(20 37 30 / .18); }
+#viewer-body h3 { font-size: 17px; margin-bottom: 10px; }
+#page-blocks { list-style: none; padding: 0; display: grid; gap: 10px; max-height: calc(100vh - 270px); overflow-y: auto; }
+#page-blocks li { display: grid; gap: 2px; padding-bottom: 10px; border-bottom: 1px solid var(--linha); overflow-wrap: anywhere; }
+#page-blocks small { color: var(--tinta-fraca); }
 
 /* confirmação de exclusão */
 dialog { margin: auto; max-width: min(460px, 92vw); border: 0; border-radius: 12px; padding: 28px; background: var(--folha); color: var(--tinta); }
@@ -177,6 +200,7 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
   #steps { grid-template-columns: 1fr; }
   #lessons li { grid-template-columns: 1.6em 1fr auto auto; }
   #lessons select { grid-column: 2 / -1; grid-row: 2; }
+  #viewer-body, #uploads li { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
@@ -208,6 +232,16 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
         <h2>Traduzir ao vivo</h2>
         <p>Para aulas que não dá para baixar, como as da Udemy: ouve o som de um programa e mostra a tradução na hora.</p>
         <small id="live-state"></small>
+      </a>
+      <a href="#imagens" class="board mode">
+        <h2>Traduzir imagens</h2>
+        <p>Tirinhas, quadrinhos e mangá: acha cada balão, traduz e escreve a tradução no lugar do texto original.</p>
+        <small id="images-state"></small>
+      </a>
+      <a href="#documentos" class="board mode">
+        <h2>Traduzir documentos</h2>
+        <p>Livros e textos em PDF, EPUB, Word ou .txt, traduzidos parágrafo por parágrafo e devolvidos no mesmo formato.</p>
+        <small id="documents-state"></small>
       </a>
     </nav>
   </section>
@@ -286,6 +320,44 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
     </div>
   </section>
 
+  <section id="page-files">
+    <a href="#" class="plain back">← Início</a>
+    <h2 id="files-title"></h2>
+    <div id="files-add" class="board">
+      <p id="files-help" class="help"></p>
+      <div class="row">
+        <label class="field">Traduzir para <select id="files-target"></select></label>
+        <div class="actions">
+          <button id="files-pick" class="primary">Escolher arquivos</button>
+          <span id="files-hint" class="hint"></span>
+        </div>
+      </div>
+      <input id="files-input" type="file" multiple hidden>
+      <p id="files-notice" class="notice" role="status"></p>
+    </div>
+    <ol id="uploads" aria-label="Seus arquivos"></ol>
+    <div id="viewer" hidden>
+      <button id="viewer-back" class="plain back">← Todos os arquivos</button>
+      <h3 id="viewer-name"></h3>
+      <div id="viewer-controls" class="board">
+        <fieldset id="version"><legend>Mostrar</legend></fieldset>
+        <div class="pager">
+          <button id="page-prev" class="icon" aria-label="Página anterior">‹</button>
+          <span id="page-n" aria-live="polite"></span>
+          <button id="page-next" class="icon" aria-label="Próxima página">›</button>
+        </div>
+      </div>
+      <div id="viewer-body">
+        <img id="page-img" alt="">
+        <div><h3>O que foi lido e traduzido</h3><ol id="page-blocks"></ol></div>
+      </div>
+      <div class="actions">
+        <a id="save-page" class="primary" download>Baixar esta página</a>
+        <a id="save-chapter" class="plain" download>Baixar todas as páginas (.cbz)</a>
+      </div>
+    </div>
+  </section>
+
   <section id="page-work" hidden>
     <p class="where"></p>
     <h2 class="name"></h2>
@@ -358,7 +430,8 @@ const DOING = {
   assemble: "Encaixando cada fala no tempo da original, abaixando o som original e juntando a legenda.",
 };
 const NEW = "\n";  // valor da opção "Nova playlist…"; nenhum nome de playlist tem quebra de linha
-let videos = [], languages = {}, selected = null, playing = null, editing = null, playlistNames = null, timer;
+let videos = [], uploads = [], languages = {}, selected = null, playing = null, editing = null, playlistNames = null, timer;
+const busy = j => j.status === "queued" || j.status === "processing";
 const closed = new Set();  // playlists recolhidas na lista lateral
 const byName = new Intl.Collator("pt-BR", { numeric: true });  // "Aula 2" antes de "Aula 10"
 const json = body => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -395,10 +468,13 @@ async function api(path, options) {
 async function refresh() {
   clearTimeout(timer);
   try {
-    videos = await api("videos");
+    const all = await api("videos");  // vídeos, imagens e documentos dividem a mesma fila
+    videos = all.filter(j => (j.kind ?? "video") === "video");
+    uploads = all.filter(j => (j.kind ?? "video") !== "video");
     render();
-  } catch (e) { $("#notice").textContent = e.message; }
-  if (videos.some(v => v.status === "queued" || v.status === "processing")) timer = setTimeout(refresh, 1000);
+    renderFiles();
+  } catch (e) { $("#notice").textContent = $("#files-notice").textContent = e.message; }
+  if ([...videos, ...uploads].some(busy)) timer = setTimeout(refresh, 1000);
 }
 
 function stateText(v) {
@@ -693,12 +769,14 @@ $("#new").onclick = () => startAdding("");
 $("#create").onclick = () => startAdding(NEW);
 $("#pick").onclick = () => $("#files").click();
 $("#files").onchange = e => { addFiles([...e.target.files]); e.target.value = ""; };
-addEventListener("dragover", e => { e.preventDefault(); $("#add").classList.add("over"); });
-addEventListener("dragleave", e => { if (!e.relatedTarget) $("#add").classList.remove("over"); });
+const dropZone = () => FILE_MODES[document.body.dataset.mode] ? $("#files-add") : $("#add");
+addEventListener("dragover", e => { e.preventDefault(); dropZone().classList.add("over"); });
+addEventListener("dragleave", e => { if (!e.relatedTarget) dropZone().classList.remove("over"); });
 addEventListener("drop", e => {
   e.preventDefault();
-  $("#add").classList.remove("over");
+  dropZone().classList.remove("over");
   if (!e.dataTransfer.files.length) return;
+  if (FILE_MODES[document.body.dataset.mode]) return sendFiles([...e.dataTransfer.files]);
   location.hash = "#videos";  // arquivos soltos em qualquer tela entram na tradução de vídeos
   if ($("#page-new").hidden) select(null);
   addFiles([...e.dataTransfer.files]);
@@ -923,13 +1001,152 @@ $("#rename-playlist form").onsubmit = async e => {
   } catch (err) { $("#rename-notice").textContent = err.message; }
 };
 
-// ---------- menu inicial: #videos e #ao-vivo abrem cada forma de traduzir; Alt+← volta ----------
+// ---------- traduzir imagens e documentos ----------
+
+const FILE_MODES = {
+  images: {
+    kind: "image", title: "Traduzir imagens", accept: "image/*,.zip,.cbz,.pdf",
+    help: "Tirinhas, quadrinhos e mangá. O programa acha cada balão, lê o texto, traduz lembrando dos balões anteriores e escreve a tradução no lugar do original. Envie imagens soltas (várias juntas viram um capítulo, na ordem dos nomes), um .cbz ou .zip de páginas, ou um PDF escaneado.",
+    hint: "ou arraste para esta tela, ou cole uma imagem com Ctrl+V",
+  },
+  documents: {
+    kind: "document", title: "Traduzir documentos", accept: ".pdf,.epub,.docx,.txt",
+    help: "Livros e textos em PDF, EPUB, Word (.docx) ou texto (.txt). A tradução vai parágrafo por parágrafo, lembrando dos anteriores para manter nomes e termos iguais, e volta no mesmo formato. No PDF, cada parágrafo fica no mesmo lugar da página, com as figuras.",
+    hint: "ou arraste para esta tela",
+  },
+};
+const FILE_STEPS = { prepare: "Abrindo o arquivo", read: "Lendo o texto", translate: "Traduzindo", draw: "Escrevendo a tradução na imagem", write: "Montando o arquivo traduzido" };
+let viewing = null;  // a imagem aberta: { id, page, count, blocks }
+let version = "translated";
+
+function fileState(f) {
+  if (f.status === "ready") return `Pronto em ${languages[f.target].toLowerCase()}` + (f.pages > 1 ? `, ${f.pages} páginas` : "");
+  if (f.status === "error") return f.error;
+  if (f.status === "queued") return live.on ? "Na fila. Começa quando a legenda ao vivo for desligada, porque as duas usam a placa de vídeo."
+    : "Na fila. Começa quando a tradução anterior terminar.";
+  return (f.pages > 1 && f.page ? `Página ${f.page} de ${f.pages}. ` : "") + FILE_STEPS[f.step]
+    + (f.step === "translate" && f.total ? `: parágrafo ${f.done} de ${f.total}` : "");
+}
+
+const translatedFile = f => f.kind === "document" ? "translated" + f.ext : f.pages > 1 ? "translated.cbz" : "translated-1.png";
+
+function renderFiles() {
+  for (const [kind, node] of [["image", $("#images-state")], ["document", $("#documents-state")]]) {
+    const mine = uploads.filter(f => f.kind === kind), working = mine.filter(busy).length;
+    node.textContent = mine.length ? (mine.length === 1 ? "1 arquivo" : `${mine.length} arquivos`) + (working ? `, ${working} em tradução` : "") : "";
+  }
+  const mode = FILE_MODES[document.body.dataset.mode];
+  if (!mode) return;
+  if (viewing && !uploads.some(f => f.id === viewing.id)) viewing = null;  // apagada enquanto estava aberta
+  $("#viewer").hidden = !viewing;
+  $("#files-add").hidden = $("#uploads").hidden = !!viewing;
+  const focused = document.activeElement?.id;
+  $("#uploads").replaceChildren(...uploads.filter(f => f.kind === mode.kind).reverse().map(f => {  // as mais novas primeiro
+    const actions = el("div", { className: "actions" });
+    if (f.status === "ready" && f.kind === "image") actions.append(el("button", { id: "open-" + f.id, className: "primary", onclick: () => openViewer(f.id) }, "Ver"));
+    if (f.status === "ready") actions.append(el("a", { className: f.kind === "image" ? "plain" : "primary", href: `/api/videos/${f.id}/${translatedFile(f)}?download=true`, download: "" },
+      f.kind === "image" ? "Baixar" : "Baixar tradução"));
+    if (f.status === "ready" && f.ext === ".pdf" && f.kind === "document") actions.append(el("a", { className: "plain", href: `/api/videos/${f.id}/translated.pdf`, target: "_blank" }, "Abrir"));
+    if (f.status === "error") actions.append(el("button", { id: "retry-" + f.id, className: "primary", onclick: async () => { await api(`videos/${f.id}/retry`, { method: "POST" }).catch(() => {}); refresh(); } }, "Tentar de novo"));
+    actions.append(el("button", { id: "delete-" + f.id, className: "plain delete", onclick: () => removeUpload(f) }, busy(f) ? "Cancelar" : "Excluir"));
+    const item = el("li", {}, el("div", {}, el("b", {}, f.name), el("small", { className: f.status }, fileState(f))), actions);
+    if (f.status === "processing") {
+      const fill = el("i");
+      fill.style.width = f.progress * 100 + "%";
+      item.append(el("div", { className: "bar" }, fill));
+    }
+    return item;
+  }));
+  if (focused?.match(/^(open|retry|delete)-/)) document.getElementById(focused)?.focus();
+}
+
+async function removeUpload(f) {
+  if (!confirm(`${busy(f) ? "Cancelar a tradução de" : "Excluir"} "${f.name}"?\n\nA cópia dentro do MyTranslator é apagada. Seu arquivo original continua onde está.`)) return;
+  await api("videos/" + f.id, { method: "DELETE" }).catch(() => {});
+  refresh();
+}
+
+// imagens soltas enviadas juntas viram um capítulo, na ordem dos nomes; cada pacote, PDF ou documento vai sozinho
+async function sendFiles(list) {
+  const mode = FILE_MODES[document.body.dataset.mode], failed = [];
+  viewing = null;
+  $("#files-notice").textContent = "";
+  const loose = mode.kind === "image" ? list.filter(f => f.type.startsWith("image/")).sort((a, b) => byName.compare(a.name, b.name)) : [];
+  const groups = [...list.filter(f => !loose.includes(f)).map(f => [f]), ...(loose.length ? [loose] : [])];
+  for (const group of groups) {
+    const options = { kind: mode.kind, target: $("#files-target").value, name: group[0].name, sizes: group.map(f => f.size).join(",") };
+    try { await api("files?" + new URLSearchParams(options), { method: "POST", body: new Blob(group) }); }
+    catch (e) { failed.push(`${group[0].name}: ${e.message}`); }
+    refresh();
+  }
+  $("#files-notice").textContent = failed.join("\n");
+}
+$("#files-pick").onclick = () => $("#files-input").click();
+$("#files-input").onchange = e => { sendFiles([...e.target.files]); e.target.value = ""; };
+addEventListener("paste", e => {  // uma tirinha copiada de um site
+  if (document.body.dataset.mode !== "images" || e.target.matches("input, textarea")) return;
+  const images = [...e.clipboardData.files].filter(f => f.type.startsWith("image/"));
+  if (!images.length) return;
+  e.preventDefault();
+  sendFiles(images.map((f, i) => new File([f], `Imagem colada${images.length > 1 ? " " + (i + 1) : ""}.png`, { type: f.type })));
+});
+
+async function openViewer(id) {
+  const saved = await api(`videos/${id}/pages.json`).catch(() => null);
+  if (!saved) return;
+  viewing = { id, page: 1, count: saved.count, blocks: saved.pages };
+  renderFiles();
+  showPage();
+  $("#viewer-back").focus();
+}
+
+function showPage() {
+  const f = uploads.find(f => f.id === viewing.id), n = viewing.page, base = `/api/videos/${f.id}/`;
+  $("#viewer-name").textContent = f.name;
+  $("#page-img").src = base + `${version}-${n}.png`;
+  $("#page-img").alt = `Página ${n}, ${version === "translated" ? "traduzida" : "original"}`;
+  $(".pager").hidden = $("#save-chapter").hidden = viewing.count === 1;
+  $("#page-n").textContent = `Página ${n} de ${viewing.count}`;
+  $("#page-prev").disabled = n === 1;
+  $("#page-next").disabled = n === viewing.count;
+  const blocks = viewing.blocks[n] ?? [];
+  $("#page-blocks").replaceChildren(...blocks.length ? blocks.map(b => el("li", {}, el("b", {}, b.translation), el("small", {}, b.text)))
+    : [el("li", {}, el("small", {}, "Nenhum texto foi encontrado nesta página."))]);
+  $("#save-page").href = base + `translated-${n}.png?download=true`;
+  $("#save-chapter").href = base + "translated.cbz?download=true";
+}
+
+function turnPage(step) {
+  const n = viewing.page + step;
+  if (n < 1 || n > viewing.count) return;
+  viewing.page = n;
+  showPage();
+}
+$("#page-prev").onclick = () => turnPage(-1);
+$("#page-next").onclick = () => turnPage(1);
+$("#viewer-back").onclick = () => { const id = viewing.id; viewing = null; renderFiles(); $("#open-" + id)?.focus(); };
+addEventListener("keydown", e => {  // ← e → passam as páginas
+  if (!viewing || e.altKey || e.ctrlKey || e.metaKey || e.target.matches("input, select, textarea")) return;
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); turnPage(e.key === "ArrowLeft" ? -1 : 1); }
+});
+
+// ---------- menu inicial: cada endereço (#videos, #ao-vivo, #imagens, #documentos) abre uma forma de traduzir; Alt+← volta ----------
 
 function route() {
-  const mode = { "#videos": "videos", "#ao-vivo": "live" }[location.hash] ?? "home";
+  const mode = { "#videos": "videos", "#ao-vivo": "live", "#imagens": "images", "#documentos": "documents" }[location.hash] ?? "home";
   document.body.dataset.mode = mode;
   if (mode !== "videos") $("#video").pause();
   if (mode === "live") loadPrograms();
+  const files = FILE_MODES[mode];
+  if (files) {
+    viewing = null;
+    $("#files-title").textContent = files.title;
+    $("#files-help").textContent = files.help;
+    $("#files-hint").textContent = files.hint;
+    $("#files-input").accept = files.accept;
+    $("#files-notice").textContent = "";
+    renderFiles();
+  }
 }
 addEventListener("hashchange", route);
 
@@ -938,6 +1155,8 @@ addEventListener("hashchange", route);
   languages = await api("languages");
   $("#target").append(...Object.entries(languages).map(([code, name]) => el("option", { value: code }, name)));
   $("#live-target").append(...Object.entries(languages).map(([code, name]) => el("option", { value: code }, name)));
+  $("#files-target").append(...Object.entries(languages).map(([code, name]) => el("option", { value: code }, name)));
+  choices($("#version"), [["translated", "Traduzida"], ["original", "Original"]], version, v => { version = v; showPage(); });
   pollLive();  // a legenda pode ter ficado ligada de antes de a janela ser reaberta
   choices($("#voice"), [["f", "Feminina"], ["m", "Masculina"]], "f");
   tidy();
