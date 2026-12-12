@@ -171,6 +171,7 @@ body.pip p:not(:last-child) { color: var(--giz-apagado); font-size: .72em; }
 #page-blocks { list-style: none; padding: 0; display: grid; gap: 10px; max-height: calc(100vh - 270px); overflow-y: auto; }
 #page-blocks li { display: grid; gap: 2px; padding-bottom: 10px; border-bottom: 1px solid var(--linha); overflow-wrap: anywhere; }
 #page-blocks small { color: var(--tinta-fraca); }
+#page-blocks .where-tag { font: 600 12px var(--titulo); letter-spacing: .02em; color: var(--lousa); }
 
 /* confirmação de exclusão */
 dialog { margin: auto; max-width: min(460px, 92vw); border: 0; border-radius: 12px; padding: 28px; background: var(--folha); color: var(--tinta); }
@@ -1015,6 +1016,8 @@ const FILE_MODES = {
     hint: "ou arraste para esta tela",
   },
 };
+const WHERE = { bubble: "No balão", speech: "Texto solto", "sound effect": "Efeito sonoro, traduzido à parte das falas",
+  sign: "Placa ou letreiro, traduzido à parte das falas", art: "Desenhado na arte, traduzido à parte das falas" };
 const FILE_STEPS = { prepare: "Abrindo o arquivo", read: "Lendo o texto", translate: "Traduzindo", draw: "Escrevendo a tradução na imagem", write: "Montando o arquivo traduzido" };
 let viewing = null;  // a imagem aberta: { id, page, count, blocks }
 let version = "translated";
@@ -1025,7 +1028,7 @@ function fileState(f) {
   if (f.status === "queued") return live.on ? "Na fila. Começa quando a legenda ao vivo for desligada, porque as duas usam a placa de vídeo."
     : "Na fila. Começa quando a tradução anterior terminar.";
   return (f.pages > 1 && f.page ? `Página ${f.page} de ${f.pages}. ` : "") + FILE_STEPS[f.step]
-    + (f.step === "translate" && f.total ? `: parágrafo ${f.done} de ${f.total}` : "");
+    + (f.step === "translate" && f.total ? `: ${f.kind === "image" ? "texto" : "parágrafo"} ${f.done} de ${f.total}` : "");
 }
 
 const translatedFile = f => f.kind === "document" ? "translated" + f.ext : f.pages > 1 ? "translated.cbz" : "translated-1.png";
@@ -1110,7 +1113,8 @@ function showPage() {
   $("#page-prev").disabled = n === 1;
   $("#page-next").disabled = n === viewing.count;
   const blocks = viewing.blocks[n] ?? [];
-  $("#page-blocks").replaceChildren(...blocks.length ? blocks.map(b => el("li", {}, el("b", {}, b.translation), el("small", {}, b.text)))
+  $("#page-blocks").replaceChildren(...blocks.length ? blocks.map(b => el("li", {}, el("b", {}, b.translation), el("small", {}, b.text),
+    b.where ? el("small", { className: "where-tag" }, WHERE[b.where === "free" ? b.kind || "speech" : b.where]) : ""))
     : [el("li", {}, el("small", {}, "Nenhum texto foi encontrado nesta página."))]);
   $("#save-page").href = base + `translated-${n}.png?download=true`;
   $("#save-chapter").href = base + "translated.cbz?download=true";

@@ -36,11 +36,23 @@ Para uma tirinha da internet, um quadrinho ou um mangá:
 
 1. Em **Traduzir imagens**, escolha o idioma e envie as páginas: arraste, clique em **Escolher arquivos**, ou copie uma imagem de um site e cole com Ctrl+V.
    Imagens enviadas juntas viram um capítulo, na ordem dos nomes (`pagina 2` vem antes de `pagina 10`). Também valem um `.cbz` ou `.zip` com as páginas e um PDF escaneado.
-2. Para cada página, o programa acha os blocos de texto, lê cada um, traduz, apaga o texto original e escreve a tradução no balão, no maior tamanho que cabe.
-3. Em **Ver**, compare a página **Traduzida** com a **Original** e passe as páginas com ← e →. Ao lado fica o que foi lido em cada balão e a tradução, para conferir. Baixe a página em PNG ou o capítulo inteiro em `.cbz`, que os leitores de quadrinhos abrem.
+2. Para cada página, o programa acha os blocos de texto, vê onde cada um está e se é fala, efeito sonoro ou placa:
+   - **No balão**: apaga só o miolo do balão, sem tocar no contorno nem no desenho, e escreve a tradução no maior espaço que cabe dentro dele.
+   - **Fora de balão**, como narração, efeitos sonoros e placas: apaga só as letras, pinta o fundo em volta por cima (inclusive degradês) e escreve a tradução no mesmo lugar, com a mesma cor e inclinação da original, sem passar da borda da imagem. Placas vizinhas de cores diferentes ficam separadas, e um título acima de dois rótulos lado a lado não se junta a eles. As linhas de uma mesma legenda em cima de uma foto, como a de um meme, viram uma frase só, traduzida inteira.
+   - Letra clara com contorno escuro, como a de meme, volta do mesmo jeito; letra que se confunde com o fundo ganha um contorno para ser lida.
+   - Quadro de formato irregular, como um em L, recebe o texto nas duas partes.
+   - Nomes, assinaturas do autor, marcas e endereços de site ficam como estão. Letra pequena é ampliada antes de ser lida, e o japonês, chinês e coreano usam também o leitor de texto feito para essas escritas.
+   - Placas e letreiros saem em letra reta, como nas placas de verdade; falas e efeitos, em letra de quadrinho. Placas e efeitos são traduzidos à parte, sem misturar com o contexto das falas.
+3. Em **Ver**, compare a página **Traduzida** com a **Original** e passe as páginas com ← e →. Ao lado fica o que foi lido em cada bloco, a tradução e onde ele estava, para conferir. Baixe a página em PNG ou o capítulo inteiro em `.cbz`, que os leitores de quadrinhos abrem.
 
 - No mangá, os balões são traduzidos da direita para a esquerda, na ordem de leitura.
-- Texto desenhado no meio da arte, como onomatopeias grandes e tortas, pode ficar com o fundo borrado onde o texto estava.
+- Onde o texto fora de balão estava, o fundo é refeito por estimativa e pode ficar liso demais em cima de desenho com textura.
+- Símbolos que o detector corta pela metade, como uma seta ao lado da palavra, ficam como estão, e a tradução vai ao lado deles.
+- Placas de uma palavra só podem sair ambíguas: "OPEN" sozinho pode virar "ABRA" em vez de "ABERTO".
+- Com o TranslateGemma 12B instalado (`ollama pull translategemma:12b`, 8,1 GB), as imagens são traduzidas também por ele, que acerta bem mais gíria e frase curta que o Gemma de 4B ("why dis look so mad" vira "Por que você parece tão bravo?"). Cada imagem leva uns 25 a 50 segundos numa placa de 8 GB, contra uns 10 só com o Gemma, porque os dois modelos se revezam na placa e parte do 12B roda no processador. Sem ele, ou se ele não abrir por falta de memória de vídeo, fica a tradução do Gemma de 4B.
+- Mesmo assim, é um tradutor local, menor que o do Google: trocadilhos e frases divididas entre o topo e o pé de um meme podem sair erradas. Confira ao lado de cada bloco o que foi lido e traduzido.
+- Letra muito estilizada, como kana desenhado à mão no mangá ou fonte de meme com contorno, pode ser lida errada ("DAITAKU" virou "DATAKU").
+- Letras encostadas no desenho, como uma legenda passando por cima de um bicho de pelúcia, podem ficar sem apagar em parte.
 
 ## Traduzir documentos
 
@@ -63,12 +75,13 @@ Imagens, documentos e vídeos usam a mesma fila e a mesma placa de vídeo: um es
 | Vídeo | ffmpeg | no seu computador |
 | Onde está o texto nas imagens | RapidOCR (detector PP-OCR) | no seu computador |
 | Ler o texto das imagens | Ollama, `gemma3:4b`, que também enxerga imagens | no seu computador |
+| Tradução das imagens | Ollama, `translategemma:12b`, se instalado | no seu computador |
 | PDF, Word, EPUB | PyMuPDF, python-docx, lxml | no seu computador |
 
 - Quando a tradução fica longa demais para o tempo da fala original, o Gemma reescreve a frase mais curta, sem perder o sentido, em vez de acelerar a voz.
 - `pipeline.py`: as etapas acima. Idiomas, vozes e modelos ficam no topo do arquivo.
 - `live.py`: tradução ao vivo. Escuta o som de um programa ou do computador inteiro (WASAPI loopback), corta a fala nas pausas, em pedaços de 3 a 6 segundos, e usa o mesmo Whisper e o mesmo Gemma das etapas acima.
-- `images.py`: tradução de imagens. O detector marca cada linha de texto, as linhas próximas viram um balão, o Gemma lê o recorte do balão, e o texto original é apagado: pintado com a cor do balão quando o fundo é liso, ou reconstruído pelo OpenCV quando é desenho. Texto todo em maiúsculas é traduzido como frase normal e volta em maiúsculas, porque o Gemma erra mais com tudo em maiúsculas.
+- `images.py`: tradução de imagens. O detector marca cada linha de texto. As áreas claras e fechadas da página são os balões: linhas no mesmo balão viram um bloco. Fora de balão, só se juntam linhas próximas, com a mesma inclinação e no mesmo fundo contínuo, como as de uma placa. Linhas empilhadas com a mesma cor de letra também se juntam, mesmo com a foto mudando atrás. O Gemma lê o recorte de cada bloco (fora de balão, endireitado; letra pequena, ampliada) e diz se é fala, som, placa ou assinatura; assinaturas não são traduzidas. Em japonês, chinês e coreano, vale a leitura do próprio detector quando ele está seguro. A tradução de quadrinho e placa vai num campo de JSON, para o Gemma não responder ao texto em vez de traduzir. O texto original é apagado: o miolo do balão é pintado com a cor dele; fora de balão, as letras são achadas pelo contraste com o fundo logo em volta e pintadas com esse fundo. Uma cor do outro lado do fundo, só por dentro das letras, é o miolo de uma letra com contorno; letra grossa que enche a linha e passaria por fundo é reconhecida porque o que se tinha por fundo são ilhas dentro das linhas. O texto do balão vai no maior retângulo dentro dele, ou em dois, se o balão for irregular. Primeiro todas as páginas são lidas; depois o Gemma diz em que idioma está o texto e traduz cada bloco, com as falas anteriores de contexto. Com o TranslateGemma instalado, o Gemma sai da placa de vídeo (o programa espera ela ficar livre, senão o Ollama cai ao abrir o outro) e o TranslateGemma traduz de novo, com 24 camadas na placa. Fica a tradução dele, menos quando o Gemma deixou um texto curto como está (nome, marca, assinatura, fórmula, que o TranslateGemma traduziria: "TACHYON!" virava "TÁCHION!"), quando ele não traduziu ou quando explicou ou pediu desculpas em vez de traduzir. Texto todo em maiúsculas é traduzido como frase normal e volta em maiúsculas, porque o Gemma erra mais com tudo em maiúsculas.
 - `documents.py`: tradução de documentos, um formato por função.
 - `app.py`: servidor local e fila. `index.html`: interface.
 - `videos/`: cópias dos vídeos, imagens e documentos, e os resultados. Excluir na tela libera o espaço.
@@ -76,5 +89,5 @@ Imagens, documentos e vídeos usam a mesma fila e a mesma placa de vídeo: um es
 
 ## Requisitos
 
-Python 3.11 ou mais novo, ffmpeg e Ollama (`ollama pull gemma3:4b`). Para links, yt-dlp.
+Python 3.11 ou mais novo, ffmpeg e Ollama (`ollama pull gemma3:4b`). Para links, yt-dlp. Para traduzir imagens melhor, `ollama pull translategemma:12b`.
 Com placa NVIDIA é bem mais rápido; sem ela, funciona pelo processador.

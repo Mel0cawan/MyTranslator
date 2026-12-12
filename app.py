@@ -1,13 +1,16 @@
 """Servidor local: recebe os vídeos, processa um por vez e entrega a interface."""
+import hashlib
 import json
 import queue
 import re
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 import traceback
+import urllib.request
 import uuid
 import webbrowser
 from typing import Annotated
@@ -27,6 +30,9 @@ from pipeline import LANGUAGES, ROOT, UserError, check_tools, list_link, process
 PORT = 8765
 URL = f"http://127.0.0.1:{PORT}"
 VIDEOS = ROOT / "videos"
+# a tela é a de quando o programa abriu: tela nova com servidor antigo pede coisas que ele não sabe fazer
+PAGE = (ROOT / "index.html").read_bytes()
+VERSION = hashlib.sha1(b"".join(p.read_bytes() for p in sorted(ROOT.glob("*.py"))) + PAGE).hexdigest()[:12]
 FILES = re.compile(r"original\.mp4|dubbed\.mp4|(original|translated)\.vtt|translated\.srt|pages\.json"
                    r"|(original|translated)-\d{1,5}\.png|translated\.(cbz|pdf|epub|docx|txt)")
 RUN = {"video": process, "image": translate_images, "document": translate_document}  # o tipo de cada tarefa da fila
@@ -134,7 +140,12 @@ def restore():
 
 @app.get("/")
 def index():
-    return FileResponse(ROOT / "index.html", headers={"Cache-Control": "no-cache"})
+    return Response(PAGE, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/api/version")
+def version():
+    return {"version": VERSION}
 
 
 @app.get("/api/languages")
@@ -342,10 +353,23 @@ def open_window():
     webbrowser.open(URL)
 
 
+def running_version():
+    """A versão do MyTranslator que já está aberto; None se ele é de antes de existir /api/version."""
+    try:
+        with urllib.request.urlopen(URL + "/api/version", timeout=5) as response:
+            return json.load(response)["version"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def main():
     with socket.socket() as s:
         already_open = s.connect_ex(("127.0.0.1", PORT)) == 0
     if already_open:
+        if running_version() != VERSION:  # o programa foi atualizado com a versão anterior ainda aberta
+            print("Uma versão anterior do MyTranslator ainda está aberta, sem as novidades.\n"
+                  "Feche a outra janela preta do MyTranslator e abra de novo. O que estava na fila continua de onde parou.")
+            sys.exit(1)
         open_window()
         return
     restore()

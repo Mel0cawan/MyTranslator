@@ -152,7 +152,7 @@ def test_live_mode_is_refused_while_a_video_uses_the_gpu():
 
 
 def test_empty_translation_is_retried_without_context_and_loses_quotes():
-    replies, calls = iter(["", '"O gato comeu a chave!"']), []
+    replies, calls = iter(['{"translation": ""}', '{"translation": "\\"O gato comeu a chave!\\""}']), []
     real = pipeline.ollama
     pipeline.ollama = lambda route, **body: calls.append(len(body["messages"])) or {"message": {"content": next(replies)}}
     try:
@@ -163,13 +163,170 @@ def test_empty_translation_is_retried_without_context_and_loses_quotes():
         pipeline.ollama = real
 
 
-def test_lines_of_one_bubble_become_one_block():
+def test_lines_join_only_inside_the_same_bubble_or_on_the_same_background():
     from images import group
-    # o que o detector achou numa tirinha de teste: 2 balões de 2 linhas, uma coluna em japonês e um "Meow." perto dela
-    lines = [[71, 64, 250, 87], [809, 56, 840, 255], [393, 75, 538, 96], [81, 92, 238, 115], [379, 102, 549, 125],
-             [698, 293, 754, 313]]
-    boxes = sorted(b["box"] for b in group(lines))
-    assert boxes == [[71, 64, 250, 115], [379, 75, 549, 125], [698, 293, 754, 313], [809, 56, 840, 255]]
+
+    def line(rect, bubble=None, bg=(255, 255, 255), angle=0, ink=(0, 0, 0)):
+        w, h = rect[2] - rect[0], rect[3] - rect[1]
+        return {"rect": rect, "thick": min(w, h), "length": w, "tall": h, "bubble": bubble, "bg": bg, "angle": angle, "ink": ink}
+    purple, teal = (170, 145, 200), (130, 160, 185)
+    lines = [line([400, 167, 471, 202], 7), line([405, 120, 420, 150], 7),  # "I" e "win..." no mesmo balão
+             line([0, 0, 276, 281]),  # efeito gigante ao lado do balão
+             line([60, 300, 200, 320]), line([70, 324, 190, 344]),  # duas linhas de narração, uma embaixo da outra
+             line([60, 350, 400, 420]),  # texto bem maior logo abaixo: outro bloco
+             line([560, 300, 770, 373], bg=purple),  # placa roxa colada numa placa azul: placas diferentes
+             line([800, 300, 980, 390], bg=teal), line([815, 395, 940, 428], bg=teal),  # "OPEN" e "FOR PRIZE"
+             line([560, 440, 700, 470], angle=20), line([560, 474, 700, 504]),  # inclinações diferentes
+             # legenda de meme sobre foto: o fundo muda atrás de cada linha, a letra branca é a mesma
+             line([1000, 600, 1300, 640], bg=(90, 90, 90), ink=(250, 250, 250)),
+             line([1020, 645, 1280, 685], bg=(160, 150, 140), ink=(250, 250, 250)),
+             line([1050, 690, 1250, 730], bg=(60, 70, 60), ink=(250, 250, 250)),
+             # título no meio e dois rótulos lado a lado logo abaixo, cada um de um lado
+             line([364, 1016, 700, 1065]), line([80, 1116, 357, 1167]), line([612, 1117, 896, 1167])]
+    blocks = sorted(sorted(l["rect"] for l in members) for members in group(lines))
+    assert blocks == sorted([[[0, 0, 276, 281]], [[60, 300, 200, 320], [70, 324, 190, 344]], [[60, 350, 400, 420]],
+                      [[400, 167, 471, 202], [405, 120, 420, 150]], [[560, 300, 770, 373]], [[560, 440, 700, 470]],
+                      [[560, 474, 700, 504]], [[800, 300, 980, 390], [815, 395, 940, 428]],
+                      [[1000, 600, 1300, 640], [1020, 645, 1280, 685], [1050, 690, 1250, 730]],
+                      [[364, 1016, 700, 1065]], [[80, 1116, 357, 1167]], [[612, 1117, 896, 1167]]])
+
+
+def test_bubble_text_and_drawn_text_are_erased_without_touching_the_art():
+    import numpy as np
+    from PIL import Image, ImageDraw, ImageFont
+    from images import COMIC, FONTS, draw_page, find_blocks
+    page = Image.new("RGB", (700, 500), "white")
+    pen = ImageDraw.Draw(page)
+    pen.rectangle((400, 320, 470, 480), fill="black")  # o desenho: uma sombra grossa que entra um pouco no efeito
+    pen.ellipse((470, 60, 680, 220), fill="white", outline="black", width=4)
+    font = ImageFont.truetype(str(FONTS / COMIC), 26)
+    pen.text((575, 125), "WHERE ARE", font=font, fill="black", anchor="mm")
+    pen.text((575, 158), "MY KEYS?", font=font, fill="black", anchor="mm")
+    effect = Image.new("RGBA", (420, 170))
+    ImageDraw.Draw(effect).text((10, 0), "BOOM", font=ImageFont.truetype(str(FONTS / "arialbd.ttf"), 140), fill="black")
+    effect = effect.rotate(20, expand=True)
+    page.paste(effect, (0, 150), effect)
+    blocks = find_blocks(page)
+    assert sorted(b["where"] for b in blocks) == ["bubble", "free"], blocks
+    for b in blocks:
+        b["translation"] = "CADÊ MINHAS CHAVES?" if b["where"] == "bubble" else "BUM"
+    before, after = np.asarray(page), np.asarray(draw_page(page, blocks, "pt"))
+    assert (after[340:480, 400:471] == 0).all()  # a sombra não foi apagada junto com as letras
+    assert (after[140, 470:476] < 80).any() and (after[140, 675:681] < 80).any()  # o contorno do balão continua
+    bubble = after[90:190, 500:650]
+    assert (bubble < 100).any() and not np.array_equal(bubble, before[90:190, 500:650])  # o texto foi trocado
+
+
+def test_text_follows_both_parts_of_an_l_shaped_panel_and_fills_an_oval_once():
+    import cv2
+    import numpy as np
+    from images import text_areas
+    panel = np.zeros((410, 189), np.uint8)
+    panel[0:276, 74:189] = 1  # parte de cima, à direita
+    panel[126:410, 0:109] = 1  # parte de baixo, à esquerda
+    top, bottom = text_areas(panel)
+    assert top[1] < bottom[1] and top[0] > bottom[0] and min(top[2], bottom[2]) > 60
+    for cx, cy, w, h in (top, bottom):
+        assert panel[int(cy - h / 2):int(cy + h / 2), int(cx - w / 2):int(cx + w / 2)].all()
+    oval = np.zeros((200, 300), np.uint8)
+    cv2.ellipse(oval, (150, 100), (140, 90), 0, 0, 360, 1, -1)
+    (cx, cy, w, h), = text_areas(oval)
+    assert w > 150 and h > 90 and oval[int(cy - h / 2):int(cy + h / 2), int(cx - w / 2):int(cx + w / 2)].all()
+
+
+def test_image_translator_gets_its_exact_prompt_and_loses_quotes():
+    asked = []
+
+    def fake_ollama(route, timeout=300, **body):
+        asked.append(body)
+        return {"message": {"content": '"Por que isso parece tão bravo?"\n'}}
+
+    pipeline.ollama, real = fake_ollama, pipeline.ollama
+    try:
+        translation = pipeline.translate_plain("why dis look so mad", "en", "pt")
+    finally:
+        pipeline.ollama = real
+    assert translation == "Por que isso parece tão bravo?"
+    prompt = asked[0]["messages"][0]["content"]
+    assert asked[0]["model"] == pipeline.IMAGE_TRANSLATOR and len(asked[0]["messages"]) == 1
+    assert prompt.startswith("You are a professional English (en) to Brazilian Portuguese (pt-BR) translator.")
+    assert prompt.endswith("into Brazilian Portuguese:\n\n\nwhy dis look so mad")
+
+    # interjeição curta: ele lista alternativas, e fica a primeira
+    pipeline.ollama = lambda route, timeout=300, **body: {"message": {"content": "Hein? Ou: Como? Ou: O quê?"}}
+    try:
+        assert pipeline.translate_plain("Huh?", "en", "pt") == "Hein?"
+        assert pipeline.translate_plain("Note: open", "en", "pt") == "Hein? Ou: Como? Ou: O quê?"  # ":" do original fica
+        pipeline.ollama = lambda route, timeout=300, **body: {"message": {"content": "- obrigado(a)"}}
+        assert pipeline.translate_plain("-thank u", "en", "pt") == "- obrigado"
+    finally:
+        pipeline.ollama = real
+
+
+def test_every_page_is_read_before_the_first_translation():
+    import json
+    from PIL import Image
+    import images
+
+    def run(better):
+        log = []
+        fakes = {
+            "find_blocks": lambda image: [{"sure": 1.0, "ocr": "", "where": "free", "box": [0, 0, 10, 10]}],
+            "read_text": lambda image, block: (log.append("read") or ("THIS IS PORN!", "sign")),
+            "reading_order": lambda blocks, height: blocks,
+            "has_model": lambda name: True,
+            "source_language": lambda texts: (log.append(f"language of {len(texts)}") or "en"),
+            "translate_line": lambda text, previous, target, kind: (log.append(f"draft {kind}") or "É pornô!"),
+            "unload": lambda model: log.append(f"unload {model}"),
+            "translate_plain": lambda text, source, target: (log.append("better") or better()),
+            "draw_page": lambda image, blocks, target: (log.append("draw") or image),
+        }
+        real = {name: getattr(images, name) for name in fakes}
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            for n in (1, 2):
+                Image.new("RGB", (20, 20), "white").save(folder / f"original-{n}.png")
+            (folder / "pages.json").write_text(json.dumps({"count": 2, "pages": {}}))
+            for name, fake in fakes.items():
+                setattr(images, name, fake)
+            try:
+                images.translate_images(folder, {"target": "pt"}, lambda *a, **k: None)
+            finally:
+                for name, function in real.items():
+                    setattr(images, name, function)
+            data = json.loads((folder / "pages.json").read_text("utf-8"))
+        assert data["read"] == {} and data["source"] == "en"
+        return log, [b["translation"] for n in ("1", "2") for b in data["pages"][n]]
+
+    # o Gemma lê e traduz tudo, sai da placa, e só então o TranslateGemma traduz; placa em maiúsculas continua assim
+    log, translations = run(lambda: "Isto é pornô!")
+    assert log == ["read", "read", "language of 2", "draft sign", "draft sign", f"unload {images.TRANSLATOR}",
+                   "better", "better", f"unload {images.IMAGE_TRANSLATOR}", "draw", "draw"]
+    assert translations == ["ISTO É PORNÔ!", "ISTO É PORNÔ!"]
+
+    # o modelo grande não abre (falta memória de vídeo): fica a tradução do Gemma, sem tentar de novo
+    def broken():
+        raise OSError("HTTP Error 500")
+    log, translations = run(broken)
+    assert log[6:] == ["better", f"unload {images.IMAGE_TRANSLATOR}", "draw", "draw"]
+    assert translations == ["É PORNÔ!", "É PORNÔ!"]
+
+
+def test_the_better_translation_is_kept_unless_it_is_a_name_untranslated_or_rambling():
+    from images import pick
+    assert pick("why dis look so mad", "Por que isso tá tão mal?", "Por que você parece tão bravo?") \
+        == "Por que você parece tão bravo?"
+    assert pick("TACHYON!", "TACHYON!", "TÁCHION!") == "TACHYON!"  # o Gemma viu que é nome
+    assert pick("CAT", "GATO", "CAT") == "GATO"  # o TranslateGemma não traduziu
+    assert pick("U=ma2", "U=ma2", "U = aceleração gravitacional ao quadrado") == "U=ma2"
+    assert pick("きしゃきキャン", "Piu piu", "Desculpe, não consigo encontrar informações sobre kishaki kan. "
+                "Poderia me dar mais contexto sobre o que isso significa?") == "Piu piu"
+    assert pick("敬愛するアネゴと最愛のオルと踊れることを", "x", "Poder dançar com a irmã que eu admiro e a Orl que eu amo") \
+        == "Poder dançar com a irmã que eu admiro e a Orl que eu amo"  # japonês fica mais longo traduzido
+    assert pick("Huh?", "Hã?", None) == "Hã?"
+    # frase que o Gemma devolveu igual: não é nome, ele só não traduziu
+    assert pick("PÚBLICA ESTA DATAKU HELIOS SI VES", "PÚBLICA ESTA DATAKU HELIOS SI VES",
+                "SE VOCÊ VIR ESTE DATAKU HELIOS, PUBLIQUE-O") == "SE VOCÊ VIR ESTE DATAKU HELIOS, PUBLIQUE-O"
 
 
 def test_all_caps_comic_text_is_translated_in_sentence_case():
@@ -179,10 +336,10 @@ def test_all_caps_comic_text_is_translated_in_sentence_case():
 
 def test_translation_shrinks_until_it_fits_the_bubble():
     from images import COMIC, FONTS, fit
-    area = [0, 0, 160, 60]
-    font, lines, line_height = fit("ONDE VOCÊ COLOCOU AS MINHAS CHAVES DE CASA?", area, FONTS / COMIC, 30, False)
+    font, (lines,), line_height = fit("ONDE VOCÊ COLOCOU AS MINHAS CHAVES DE CASA?", [((0, 0), 160, 60)], FONTS / COMIC,
+                                      30, False)
     assert font.size < 30 and len(lines) * line_height <= 60 and all(font.getlength(l) <= 160 for l in lines)
-    font, lines, _ = fit("猫が鍵を食べた", [0, 0, 40, 200], FONTS / "YuGothB.ttc", 30, True)  # japonês quebra em letras
+    font, (lines,), _ = fit("猫が鍵を食べた", [((0, 0), 40, 200)], FONTS / "YuGothB.ttc", 30, True)  # japonês quebra em letras
     assert len(lines) > 1 and all(font.getlength(l) <= 40 for l in lines)
 
 
