@@ -177,6 +177,10 @@ def whisper(device, kind):
         if str(dll) not in os.environ["PATH"]:
             os.environ["PATH"] = f"{dll}{os.pathsep}{os.environ['PATH']}"
     from faster_whisper import WhisperModel
+    try:  # o TranslateGemma fica aberto entre uma imagem e outra: sem ele sair, o Whisper não cabe na placa
+        unload(IMAGE_TRANSLATOR)
+    except OSError:  # Ollama fechado: não há o que tirar
+        pass
     return WhisperModel(WHISPER, device=device, compute_type=kind)
 
 
@@ -230,14 +234,20 @@ def ollama(route, timeout=300, **body):
         return json.load(r)
 
 
+def loaded():
+    with urllib.request.urlopen(f"{OLLAMA}/api/ps", timeout=30) as r:
+        return [m["name"] for m in json.load(r)["models"]]
+
+
 def unload(model):
-    """Tira o modelo da placa de vídeo e espera ela ficar livre: abrir o TranslateGemma enquanto o Gemma ainda sai
-    derruba o Ollama ("CUDA error"), e esperando ele abriu todas as vezes."""
+    """Tira o modelo da placa de vídeo e espera ela ficar livre: abrir outro modelo enquanto um ainda sai derruba o
+    Ollama ("CUDA error")."""
+    if model not in loaded():  # o pedido abaixo, com o modelo fechado, faria o Ollama abri-lo
+        return
     ollama("generate", model=model, keep_alive=0)
     for _ in range(120):
-        with urllib.request.urlopen(f"{OLLAMA}/api/ps", timeout=30) as r:
-            if model not in [m["name"] for m in json.load(r)["models"]]:
-                return
+        if model not in loaded():
+            return
         time.sleep(0.5)
 
 
@@ -290,15 +300,23 @@ def translate_line(text, previous, target, kind="video"):
     history = [m for p in previous for m in
                ({"role": "user", "content": ask(p["text"])}, {"role": "assistant", "content": say(p["translation"])})]
     # parágrafos de livro são longos: mais contexto para não cortar as instruções
-    reply = ollama("chat", model=TRANSLATOR, options={"temperature": 0, "num_ctx": 8192 if kind == "document" else 4096},
-                   messages=[{"role": "system", "content": system}, *history, {"role": "user", "content": ask(text)}],
-                   **({"format": TRANSLATION} if boxed else {}))
+    request = dict(model=TRANSLATOR, options={"temperature": 0, "num_ctx": 8192 if kind == "document" else 4096},
+                   messages=[{"role": "system", "content": system}, *history, {"role": "user", "content": ask(text)}])
+    loose = False
+    try:
+        reply = ollama("chat", **request, **({"format": TRANSLATION} if boxed else {}))
+    except urllib.error.HTTPError as error:
+        if not boxed or error.code != 500:
+            raise
+        # o Gemma às vezes fecha o campo com aspas curvas ("Força!”}): o JSON não termina, ele escreve espaços até o
+        # Ollama cortar ("token repeat limit reached"). Sem o JSON ele termina
+        reply, loose = ollama("chat", **request), True
     content = reply["message"]["content"]
     if boxed:
         try:
             content = json.loads(content)["translation"]
         except (ValueError, KeyError, TypeError):
-            content = ""
+            content = content if loose else ""
     translation = " ".join(str(content).split())
     if not translation and previous:  # o Gemma às vezes responde vazio com o contexto; sozinho, ele traduz
         return translate_line(text, [], target, kind)
@@ -324,12 +342,16 @@ def translate_plain(text, source, target):
               f"meaning and nuances of the original {s} text while adhering to {t} grammar, vocabulary, and cultural "
               f"sensitivities.\nProduce only the {t} translation, without any additional explanations or commentary. "
               f"Please translate the following {s} text into {t}:\n\n\n{text}")
-    # parte do modelo no processador: com pouca memória livre, a primeira frase já levou quase 6 minutos. Com o Ollama
-    # escolhendo, ele punha 32 das 49 camadas na placa e caía ao abrir ("CUDA error"); com 24, abriu 5 vezes de 5.
-    # shortcut: 24 camadas é para placa de 8 GB dividida com outros programas; numa placa maior, subir
+    # 16 das 49 camadas na placa (2,9 GB): cabe junto com o Gemma (2,7 GB), e os dois ficam abertos de uma imagem para
+    # outra. Trocar um pelo outro levava uns 23 s por imagem; com 24 camadas ele gera ~30% mais rápido, mas não cabe
+    # junto. Com o Ollama escolhendo, ele punha 32 camadas e caía ao abrir ("CUDA error").
+    # shortcut: 16 camadas é para placa de 8 GB dividida com outros programas; numa placa maior, subir
     reply = ollama("chat", timeout=900, model=IMAGE_TRANSLATOR, messages=[{"role": "user", "content": prompt}],
-                   options={"temperature": 0, "num_ctx": 2048, "num_predict": 200, "num_gpu": 24})
-    translation = " ".join(reply["message"]["content"].split())
+                   options={"temperature": 0, "num_ctx": 2048, "num_predict": 200, "num_gpu": 16})
+    translation = reply["message"]["content"].strip()
+    if "\n" not in text:
+        translation = translation.split("\n")[0]  # uma opção por linha ("Que transtorno.\nQue saco."): fica a primeira
+    translation = " ".join(translation.split())
     # alternativas, como "Hein? Ou: Como? Ou: O quê?" ou "QUE SACO! / QUE DOR DE CABEÇA!": fica a primeira
     other = (":" not in text and re.search(r"(?<=[.!?…])\s+\w+:\s", translation)) \
         or ("/" not in text and re.search(r"\s+/\s+", translation))

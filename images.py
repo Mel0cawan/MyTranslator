@@ -15,7 +15,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from pipeline import (IMAGE_TRANSLATOR, TRANSLATOR, UserError, has_model, ollama, save, source_language,
-                      translate_line, translate_plain, unload)
+                      translate_line, translate_plain)
 
 FONTS = Path("C:/Windows/Fonts")
 # letra de quadrinho em falas e efeitos, letra reta em placas; japonês, coreano e chinês precisam de fontes com esses caracteres
@@ -575,15 +575,23 @@ def same_text(a, b):
     return re.sub(r"\W", "", a).casefold() == re.sub(r"\W", "", b).casefold()
 
 
+def size(text):
+    return sum(3 if CJK.match(c) else 1 for c in text)  # japonês diz em 1 letra o que o português diz em 3
+
+
+def kept(text, draft):
+    """Texto curto que o Gemma deixou como está: nome, marca, assinatura ou fórmula. Uma frase que ele devolveu igual
+    ("PÚBLICA ESTA DATAKU HELIOS SI VES") ele só não traduziu."""
+    return same_text(draft, text) and size(text) <= 20
+
+
 def pick(text, draft, better):
     """A tradução do TranslateGemma, que acerta mais gíria; a do Gemma quando ele deixou o texto como está (nome,
     marca, assinatura ou fórmula, que o TranslateGemma traduz: "TACHYON!" virava "TÁCHION!"), quando o TranslateGemma
     não traduziu ("CAT") ou quando ele desandou e explicou ou pediu desculpas em vez de traduzir."""
-    size = sum(3 if CJK.match(c) else 1 for c in text)  # japonês diz em 1 letra o que o português diz em 3
-    # nome é curto: uma frase que o Gemma devolveu igual ("PÚBLICA ESTA DATAKU HELIOS SI VES") ele só não traduziu
-    if better is None or same_text(better, text) or (same_text(draft, text) and size <= 20):
+    if better is None or same_text(better, text) or kept(text, draft):
         return draft
-    return draft if not any(c.isalnum() for c in better) or len(better) > 3 * size + 20 else better
+    return draft if not any(c.isalnum() for c in better) or len(better) > 3 * size(text) + 20 else better
 
 
 def talks(block):
@@ -627,8 +635,8 @@ def translate_images(folder, job, report):
         data["source"] = source_language(texts) if texts else target
     plain = plain and data["source"] != target  # já está no idioma pedido: só o Gemma, que deixa como está
     todo = [n for n in range(1, count + 1) if str(n) not in data["pages"]]
-    # o Gemma traduz tudo primeiro, enquanto ainda está na placa: com o contexto das falas e sabendo deixar nomes,
-    # marcas e fórmulas como estão. Depois o TranslateGemma, que acerta mais gíria, traduz de novo
+    # o Gemma traduz tudo primeiro, com o contexto das falas e sabendo deixar nomes, marcas e fórmulas como estão.
+    # Depois o TranslateGemma, que acerta mais gíria, traduz de novo
     previous = [b for n in range(1, count + 1) for b in data["pages"].get(str(n), []) if talks(b)]
     for n in todo:
         for i, b in enumerate(read[str(n)]):
@@ -641,11 +649,12 @@ def translate_images(folder, job, report):
             b["draft"] = translate_line(b["asked"], previous[-4:] if talks(b) else [], target, "sign" if sign else "comic")
             if talks(b):
                 previous.append({"text": b["asked"], "translation": b["draft"]})
-    if plain and todo:
-        unload(TRANSLATOR)  # libera a placa de vídeo para o tradutor
+    if plain and todo:  # o Gemma continua aberto: os dois cabem juntos na placa, e a próxima imagem não espera abrir
         for n in todo:
             for i, b in enumerate(read[str(n)]):
                 report("translate", (n - 1 + i / len(read[str(n)])) / count, page=n, done=i + 1, total=len(read[str(n)]))
+                if kept(b["text"], b["draft"]):  # fica a do Gemma de qualquer jeito: não vale esperar o 12B
+                    continue
                 try:
                     b["better"] = translate_plain(b["asked"], data["source"], target)
                 except (OSError, ValueError, KeyError):
@@ -653,7 +662,6 @@ def translate_images(folder, job, report):
             else:
                 continue
             break
-        unload(IMAGE_TRANSLATOR)  # a próxima imagem começa pelo Gemma, que lê: a placa precisa estar livre para ele
     for n in todo:
         blocks = read[str(n)]
         for b in blocks:

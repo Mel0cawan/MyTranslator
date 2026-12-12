@@ -163,6 +163,49 @@ def test_empty_translation_is_retried_without_context_and_loses_quotes():
         pipeline.ollama = real
 
 
+def test_only_a_loaded_model_is_unloaded():
+    import json
+    calls, models = [], [["translategemma:12b"], []]
+
+    class Reply:
+        def __init__(self, models):
+            self.models = models
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+        def read(self, *a):
+            return json.dumps({"models": [{"name": m} for m in self.models]}).encode()
+    real = pipeline.ollama, pipeline.urllib.request.urlopen
+    pipeline.ollama = lambda route, **body: calls.append(body["model"])
+    pipeline.urllib.request.urlopen = lambda url, timeout: Reply(models.pop(0) if models else [])
+    try:
+        pipeline.unload("translategemma:12b")  # aberto: pede para sair e espera
+        pipeline.unload("translategemma:12b")  # fechado: pedir abriria o modelo
+        assert calls == ["translategemma:12b"]
+    finally:
+        pipeline.ollama, pipeline.urllib.request.urlopen = real
+
+
+def test_json_that_never_closes_is_asked_again_as_plain_text():
+    import urllib.error
+
+    def fake(route, **body):
+        if "format" in body or body["messages"][-1]["content"] == "Hello":  # o Ollama corta a resposta sem fim
+            raise urllib.error.HTTPError("", 500, "Internal Server Error", {}, None)
+        return {"message": {"content": "“Que força, hein?”"}}
+    real, pipeline.ollama = pipeline.ollama, fake
+    try:
+        assert pipeline.translate_line("The orfe force!!", [], "pt", "comic") == "Que força, hein?"
+        try:
+            pipeline.translate_line("Hello", [], "pt", "video")  # vídeo não pede JSON: o erro continua erro
+            raise AssertionError("engoliu o erro")
+        except urllib.error.HTTPError:
+            pass
+    finally:
+        pipeline.ollama = real
+
+
 def test_lines_join_only_inside_the_same_bubble_or_on_the_same_background():
     from images import group
 
@@ -259,6 +302,8 @@ def test_image_translator_gets_its_exact_prompt_and_loses_quotes():
         assert pipeline.translate_plain("Note: open", "en", "pt") == "Hein? Ou: Como? Ou: O quê?"  # ":" do original fica
         pipeline.ollama = lambda route, timeout=300, **body: {"message": {"content": "- obrigado(a)"}}
         assert pipeline.translate_plain("-thank u", "en", "pt") == "- obrigado"
+        pipeline.ollama = lambda route, timeout=300, **body: {"message": {"content": "Que transtorno.\nQue saco.\n"}}
+        assert pipeline.translate_plain("WHAT A PAIN IN THE ASS.", "en", "pt") == "Que transtorno."
     finally:
         pipeline.ollama = real
 
@@ -268,7 +313,7 @@ def test_every_page_is_read_before_the_first_translation():
     from PIL import Image
     import images
 
-    def run(better):
+    def run(better, draft="É pornô!"):
         log = []
         fakes = {
             "find_blocks": lambda image: [{"sure": 1.0, "ocr": "", "where": "free", "box": [0, 0, 10, 10]}],
@@ -276,8 +321,7 @@ def test_every_page_is_read_before_the_first_translation():
             "reading_order": lambda blocks, height: blocks,
             "has_model": lambda name: True,
             "source_language": lambda texts: (log.append(f"language of {len(texts)}") or "en"),
-            "translate_line": lambda text, previous, target, kind: (log.append(f"draft {kind}") or "É pornô!"),
-            "unload": lambda model: log.append(f"unload {model}"),
+            "translate_line": lambda text, previous, target, kind: (log.append(f"draft {kind}") or draft),
             "translate_plain": lambda text, source, target: (log.append("better") or better()),
             "draw_page": lambda image, blocks, target: (log.append("draw") or image),
         }
@@ -298,18 +342,21 @@ def test_every_page_is_read_before_the_first_translation():
         assert data["read"] == {} and data["source"] == "en"
         return log, [b["translation"] for n in ("1", "2") for b in data["pages"][n]]
 
-    # o Gemma lê e traduz tudo, sai da placa, e só então o TranslateGemma traduz; placa em maiúsculas continua assim
+    # o Gemma lê e traduz tudo, e só então o TranslateGemma traduz; placa em maiúsculas continua assim
     log, translations = run(lambda: "Isto é pornô!")
-    assert log == ["read", "read", "language of 2", "draft sign", "draft sign", f"unload {images.TRANSLATOR}",
-                   "better", "better", f"unload {images.IMAGE_TRANSLATOR}", "draw", "draw"]
+    assert log == ["read", "read", "language of 2", "draft sign", "draft sign", "better", "better", "draw", "draw"]
     assert translations == ["ISTO É PORNÔ!", "ISTO É PORNÔ!"]
 
     # o modelo grande não abre (falta memória de vídeo): fica a tradução do Gemma, sem tentar de novo
     def broken():
         raise OSError("HTTP Error 500")
     log, translations = run(broken)
-    assert log[6:] == ["better", f"unload {images.IMAGE_TRANSLATOR}", "draw", "draw"]
+    assert log[5:] == ["better", "draw", "draw"]
     assert translations == ["É PORNÔ!", "É PORNÔ!"]
+
+    # nome curto que o Gemma deixou igual: fica o dele, sem esperar o TranslateGemma
+    log, translations = run(lambda: "ISTO É PORNÔ!", draft="THIS IS PORN!")
+    assert "better" not in log and translations == ["THIS IS PORN!", "THIS IS PORN!"]
 
 
 def test_the_better_translation_is_kept_unless_it_is_a_name_untranslated_or_rambling():
