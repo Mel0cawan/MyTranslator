@@ -334,6 +334,9 @@ def translation_request(text, previous, target, kind, retry):
         system += " Use everyday Brazilian phrasing, avoiding literal English constructions."
         if kind == "video":
             system += " Sound like a Brazilian teacher explaining directly to the viewer. Trim verbal fillers, never facts."
+    if kind == "document" and "⟦S⟧" in text:
+        system += (" Each ⟦S⟧ separates formatted spans. Keep every ⟦S⟧ in order, with the translation"
+                   " of each span in its own position. Read the entire paragraph for context.")
     if retry:
         system += " Keep all digits, URLs and inline code exactly as written. Translate only the enclosed text."
     boxed = kind in ("comic", "sign") or retry

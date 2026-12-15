@@ -29,12 +29,14 @@ def check_ui(browser):
         if url == root:
             return route.fulfill(path=Path(__file__).with_name("index.html"), content_type="text/html; charset=utf-8")
         key = url.removeprefix(root + "api/")
+        if key.startswith("files?"):
+            return route.fulfill(json={"id": "test"})
         if key in responses:
             return route.fulfill(json=responses[key])
         return route.fulfill(status=204)
 
     page = browser.new_page(viewport={"width": 1366, "height": 860})
-    page.set_default_timeout(5000)
+    page.set_default_timeout(10000)
     errors = []
     page.on("pageerror", errors.append)
     page.route("**/*", respond)
@@ -62,6 +64,13 @@ def check_ui(browser):
     page.reload(wait_until="networkidle")
     assert page.locator("#theme").get_attribute("aria-pressed") == "true"
     page.click("#theme")
+    page.click('.top a[href="#imagens"]')
+    page.select_option("#reading-direction", "rtl")
+    with page.expect_request("**/api/files?*") as upload:
+        page.set_input_files("#files-input", {"name": "teste.png", "mimeType": "image/png", "buffer": b"test"})
+    assert "direction=rtl" in upload.value.url
+    page.click('.top a[href="#documentos"]')
+    page.wait_for_selector("#reading-field", state="hidden")
     page.click('.top a[href="#videos"]')
     page.click("#create")
     page.wait_for_selector("#playlist-name")

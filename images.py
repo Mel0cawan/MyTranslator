@@ -358,12 +358,24 @@ def sentence_case(text):
     return re.sub(r"(^|[.!?…]\s+)(\w)", lambda m: m.group(1) + m.group(2).upper(), text.lower())
 
 
-def reading_order(blocks, height):
-    """De cima para baixo, em faixas; dentro da faixa, da esquerda para a direita, ou ao contrário no mangá."""
-    rtl = sum(bool(KANA.search(b["text"])) for b in blocks) * 2 > len(blocks)
-    band = max(1, height / 8)
-    return sorted(blocks, key=lambda b: (round((b["box"][1] + b["box"][3]) / 2 / band),
-                                         -(b["box"][0] + b["box"][2]) if rtl else b["box"][0] + b["box"][2]))
+def reading_order(blocks, height, direction="auto"):
+    """Agrupa vizinhos pela sobreposição vertical, sem dividir uma dupla na borda de uma faixa fixa."""
+    dialogue = [b for b in blocks if talks(b)] or blocks
+    japanese = sum(bool(KANA.search(b["text"])) for b in dialogue)
+    rtl = direction == "rtl" or (direction == "auto" and japanese and japanese * 2 >= len(dialogue))
+    rows = []
+    for block in sorted(blocks, key=lambda b: b["box"][1]):
+        _, top, _, bottom = block["box"]
+        if rows:
+            # A interseção comum evita que um balão alto una duas fileiras diferentes.
+            low, high, row = rows[-1]
+            overlap = min(high, bottom) - top
+            if overlap > 0 and (overlap >= 0.35 * min(high - low, bottom - top) or top - low < min(8, height * .006)):
+                rows[-1] = (top, min(high, bottom), row)
+                row.append(block)
+                continue
+        rows.append((top, bottom, [block]))
+    return [b for _, _, row in rows for b in sorted(row, key=lambda b: b["box"][0] + b["box"][2], reverse=bool(rtl))]
 
 
 def letters(original, block):
@@ -502,6 +514,10 @@ def wrap(text, font, width, by_char):
     for token in (list(text) if by_char else text.split()):
         candidate = line + token if by_char or not line else f"{line} {token}"
         if line and font.getlength(candidate) > width:
+            if by_char and token in "、。，！？：；」』）】…‥" and len(line) > 1 and font.getlength(line[-1] + token) <= width:
+                lines.append(line[:-1])
+                line = line[-1] + token
+                continue
             lines.append(line)
             line = token
         else:
@@ -528,17 +544,29 @@ def write(page, text, plan, font_path, largest, cap, by_char):
     """Escreve a tradução centrada em cada área, inclinada como o original, no maior tamanho que cabe."""
     font, parts, step = fit(text, plan["areas"], font_path, largest, by_char, cap)
     stroke = max(2, font.size // 14) if plan["outline"] else 0
-    for (mid, width, _), lines in zip(plan["areas"], parts):
+    for (mid, width, height), lines in zip(plan["areas"], parts):
         if not lines:
             continue
-        layer = Image.new("RGBA", (int(width) + 2 * stroke + 4, int(len(lines) * step) + 2 * stroke + 4))
+        # Mede a tinta real, incluindo acentos e contorno. Mesmo uma palavra que não cabe
+        # no tamanho mínimo é desenhada inteira antes de ajustar a camada à área disponível.
+        if not by_char and len(lines) == 1 and font.getlength(lines[0]) > width and height >= 2 * step:
+            lines = wrap(lines[0], font, max(width, font.getlength(lines[0]) / int(height // step)), True)
+        boxes = [font.getbbox(line, anchor="mm", stroke_width=stroke) for line in lines]
+        half = max(max(-left, right) for left, _, right, _ in boxes) + 2
+        top = min(round(i * step) + box[1] for i, box in enumerate(boxes))
+        bottom = max(round(i * step) + box[3] for i, box in enumerate(boxes))
+        layer = Image.new("RGBA", (2 * half, bottom - top + 4))
         pen = ImageDraw.Draw(layer)
         for i, line in enumerate(lines):
-            pen.text((layer.width / 2, stroke + 2 + i * step), line, font=font, fill=plan["ink"], anchor="ma",
+            pen.text((half, 2 - top + round(i * step)), line, font=font, fill=plan["ink"], anchor="mm",
                      stroke_width=stroke, stroke_fill=plan["outline"])
+        layer = layer.crop(layer.getbbox())
+        layer.thumbnail((max(1, int(width)), max(1, int(height))), Image.LANCZOS)
         if plan["angle"]:
             layer = layer.rotate(-plan["angle"], expand=True, resample=Image.BICUBIC)
-        page.paste(layer, (int(mid[0] - layer.width / 2), int(mid[1] - layer.height / 2)), layer)
+        left = max(0, min(page.width - layer.width, round(mid[0] - layer.width / 2)))
+        top = max(0, min(page.height - layer.height, round(mid[1] - layer.height / 2)))
+        page.paste(layer, (left, top), layer)
 
 
 def unchanged(block):
@@ -624,11 +652,11 @@ def translate_images(folder, job, report):
         for b in blocks:
             b["text"], b["kind"] = read_text(image, b)
             # japonês, chinês e coreano: o leitor de texto feito para isso acerta mais que o Gemma quando está seguro
-            if b["sure"] >= 0.9 and CJK.search(b["ocr"]):
+            if b["sure"] >= 0.9 and (CJK.search(b["ocr"]) or not b["text"].strip()):
                 b["text"] = b["ocr"]
         # assinatura do autor fica como está: não é texto para traduzir
         read[str(n)] = reading_order([b for b in blocks if any(c.isalnum() for c in b["text"]) and b["kind"] != "signature"],
-                                     image.height)
+                                     image.height, job.get("direction", "auto"))
         save(results, json.dumps(data, ensure_ascii=False))
     plain = has_model(IMAGE_TRANSLATOR)
     if plain and "source" not in data:

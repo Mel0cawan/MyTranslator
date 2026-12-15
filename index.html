@@ -483,6 +483,13 @@ button:disabled { cursor:default; }
       <p id="files-help" class="help"></p>
       <div class="row">
         <label class="field">Traduzir para <select id="files-target"></select></label>
+        <label class="field" id="reading-field" hidden>Ordem dos balões
+          <select id="reading-direction">
+            <option value="auto">Automática</option>
+            <option value="rtl">Direita para esquerda (mangá)</option>
+            <option value="ltr">Esquerda para direita</option>
+          </select>
+        </label>
         <div class="actions">
           <button id="files-pick" class="primary">Escolher arquivos</button>
           <span id="files-hint" class="hint"></span>
@@ -1235,12 +1242,14 @@ async function removeUpload(f) {
 // imagens soltas enviadas juntas viram um capítulo, na ordem dos nomes; cada pacote, PDF ou documento vai sozinho
 async function sendFiles(list) {
   const mode = FILE_MODES[document.body.dataset.mode], failed = [];
+  const direction = $("#reading-direction").value, target = $("#files-target").value;
   viewing = null;
   $("#files-notice").textContent = "";
   const loose = mode.kind === "image" ? list.filter(f => f.type.startsWith("image/")).sort((a, b) => byName.compare(a.name, b.name)) : [];
   const groups = [...list.filter(f => !loose.includes(f)).map(f => [f]), ...(loose.length ? [loose] : [])];
   for (const group of groups) {
-    const options = { kind: mode.kind, target: $("#files-target").value, name: group[0].name, sizes: group.map(f => f.size).join(",") };
+    const options = { kind: mode.kind, target, name: group[0].name, sizes: group.map(f => f.size).join(",") };
+    if (mode.kind === "image") options.direction = direction;
     try { await api("files?" + new URLSearchParams(options), { method: "POST", body: new Blob(group) }); }
     catch (e) { failed.push(`${group[0].name}: ${e.message}`); }
     refresh();
@@ -1396,6 +1405,7 @@ function route() {
   if (files) {
     viewing = null;
     $("#files-title").textContent = files.title;
+    $("#reading-field").hidden = files.kind !== "image";
     $("#files-help").textContent = files.help;
     $("#files-hint").textContent = files.hint;
     $("#files-input").accept = files.accept;

@@ -607,7 +607,7 @@ def test_every_page_is_read_before_the_first_translation():
         fakes = {
             "find_blocks": lambda image: [{"sure": 1.0, "ocr": "", "where": "free", "box": [0, 0, 10, 10]}],
             "read_text": lambda image, block: (log.append("read") or ("THIS IS PORN!", "sign")),
-            "reading_order": lambda blocks, height: blocks,
+            "reading_order": lambda blocks, height, direction: blocks,
             "has_model": lambda name: True,
             "source_language": lambda texts: (log.append(f"language of {len(texts)}") or "en"),
             "translate_line": lambda text, previous, target, kind: (log.append(f"draft {kind}") or draft),
@@ -674,6 +674,48 @@ def test_all_caps_comic_text_is_translated_in_sentence_case():
     assert sentence_case("MEANWHILE, AT THE OLD LIGHTHOUSE... WHO IS THERE?") == "Meanwhile, at the old lighthouse... Who is there?"
 
 
+def test_manga_direction_is_independent_of_page_bands_and_signs():
+    from images import reading_order
+    a = dict(box=[10, 34, 80, 84], text="Hello")
+    b = dict(box=[120, 42, 200, 92], text="Hi")
+    c = dict(box=[140, 100, 210, 132], text="Later")
+    assert reading_order([b, c, a], 1000) == [a, b, c]
+    assert reading_order([a, c, b], 1000, "rtl") == [b, a, c]
+    b["text"], c["kind"] = "こんにちは", "sign"
+    assert reading_order([a, c, b], 1000) == [b, a, c]
+    assert reading_order([a, c, b], 1000, "ltr") == [a, b, c]
+
+
+def test_tiny_sign_is_bounded_and_japanese_punctuation_stays_with_text():
+    from PIL import Image, ImageFont
+    from images import FONTS, SIGN, wrap, write
+    plan = {"areas": [((50, 50), 44, 24)], "angle": 0, "ink": (255, 255, 255), "outline": (100, 100, 100)}
+    page = Image.new("RGB", (100, 100))
+    write(page, "EXTRAORDINARIAMENTE", plan, FONTS / SIGN, 22, 30, False)
+    left, top, right, bottom = page.getbbox()
+    assert 28 <= left < right <= 72 and 38 <= top < bottom <= 62
+    font = ImageFont.truetype(str(FONTS / "YuGothB.ttc"), 20)
+    lines = wrap("日本語。", font, font.getlength("日本語"), True)
+    assert "".join(lines) == "日本語。" and not lines[-1].startswith("。")
+
+
+def test_document_markers_fall_back_without_losing_format_or_context():
+    import documents
+    from unittest.mock import patch
+    with patch.object(documents, "translate_line", side_effect=["Clique aqui", "Clique", "aqui"]) as ask, \
+            patch.object(documents, "ollama", return_value={"message": {"content": "Frase ⟦S⟧ diferente"}}):
+        assert documents.translate_parts(["Click ", "here"], [], "pt") == ["Clique", "aqui"]
+        assert ask.call_args.args[1] == [{"text": "Click", "translation": "Clique"}]
+    with patch.object(documents, "translate_line", return_value="Ela estava certa.") as ask, \
+            patch.object(documents, "ollama", return_value={"message": {"content": "Ela estava ⟦S⟧ certa."}}):
+        assert documents.translate_parts(["She was ", "right."], [], "pt") == ["Ela estava", "certa."]
+        assert ask.call_count == 1
+    with patch.object(documents, "translate_line", side_effect=lambda text, *args: text) as ask:
+        text = "One sentence. " * 200
+        assert documents.translate_parts([text], [], "pt") == [text.strip()]
+        assert ask.call_count > 1 and all(len(c.args[0]) <= documents.PASSAGE for c in ask.call_args_list)
+
+
 def test_translation_shrinks_until_it_fits_the_bubble():
     from images import COMIC, FONTS, fit
     font, (lines,), line_height = fit("ONDE VOCÊ COLOCOU AS MINHAS CHAVES DE CASA?", [((0, 0), 160, 60)], FONTS / COMIC,
@@ -681,6 +723,33 @@ def test_translation_shrinks_until_it_fits_the_bubble():
     assert font.size < 30 and len(lines) * line_height <= 60 and all(font.getlength(l) <= 160 for l in lines)
     font, (lines,), _ = fit("猫が鍵を食べた", [((0, 0), 40, 200)], FONTS / "YuGothB.ttc", 30, True)  # japonês quebra em letras
     assert len(lines) > 1 and all(font.getlength(l) <= 40 for l in lines)
+
+
+def test_epub_spine_and_text_encoding_on_resume():
+    import documents
+    import zipfile
+    from unittest.mock import patch
+    from lxml import etree
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        with zipfile.ZipFile(folder / "book", "w") as book:
+            book.writestr("META-INF/container.xml", '<container><rootfile full-path="O/content.opf"/></container>')
+            book.writestr("O/content.opf", '<package xmlns="urn:opf"><manifest><item id="a" href="a%201.xhtml"/>'
+                          '<item id="b" href="b.xhtml"/></manifest><spine><itemref idref="b"/>'
+                          '<itemref idref="a"/></spine></package>')
+        with zipfile.ZipFile(folder / "book") as book:
+            pages = ["O/a 1.xhtml", "O/b.xhtml"]
+            assert documents.chapter_order(book, pages, etree.XMLParser()) == pages[::-1]
+        source, out = folder / "source", folder / "out"
+        source.write_bytes("Hello\r\n\r\nWorld\r\n".encode("utf-8-sig"))
+        with patch.object(documents, "translate_line", side_effect=["Olá", "Mundo", "Texto"]) as ask:
+            for _ in range(2):
+                documents.text(source, out, "pt", folder, lambda *a, **k: None)
+                assert out.read_bytes() == "Olá\r\n\r\nMundo\r\n".encode("utf-8-sig")
+            assert ask.call_count == 2
+            source.write_text("Text")
+            documents.text(source, out, "pt", folder, lambda *a, **k: None)
+            assert out.read_text("utf-8") == "Texto"
 
 
 def test_documents_come_back_in_the_same_format_with_every_paragraph_translated():
@@ -713,23 +782,31 @@ def test_documents_come_back_in_the_same_format_with_every_paragraph_translated(
                 d.save(f)
             translated = docx.Document(run(".docx", word))
             assert [p.text for p in translated.paragraphs] == ["PT Chapter one", "PT Plain and bold"]
+            assert translated.paragraphs[1].runs[1].bold and translated.paragraphs[1].runs[1].text == "bold"
             assert translated.tables[0].cell(0, 0).text == "PT In a table"
 
             def book(f):
                 with zipfile.ZipFile(f, "w") as z:
                     z.writestr("mimetype", "application/epub+zip")
                     z.writestr("OEBPS/c1.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Title</h1>'
-                               '<p>Some <em>nice</em> text<img src="a.png"/></p><div><p>Inner</p></div></body></html>')
+                               '<p>Some <em>nice</em> text<img src="a.png"/></p><div><p>Inner</p></div>'
+                               '<p><a href="chapter.xhtml">Read</a> <code>code()</code></p></body></html>')
             with zipfile.ZipFile(run(".epub", book)) as z:
                 assert z.namelist()[0] == "mimetype" and z.getinfo("mimetype").compress_type == zipfile.ZIP_STORED
                 page = z.read("OEBPS/c1.xhtml").decode()
-            assert "<h1>PT Title</h1>" in page and '<p>PT Some nice text<img src="a.png"/></p>' in page and "PT Inner" in page
+            assert "<h1>PT Title</h1>" in page and '<p>PT Some <em>nice</em> text<img src="a.png"/></p>' in page and "PT Inner" in page
+            assert '<a href="chapter.xhtml">PT Read</a> <code>code()</code>' in page
 
             def pdf(f):
                 d = pymupdf.open()
-                d.new_page().insert_text((72, 72), "A sentence in English.", fontsize=12)
+                page = d.new_page()
+                page.insert_text((72, 72), "A sentence in English.", fontsize=12)
+                page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(72, 59, 140, 77),
+                                  "uri": "https://example.org/"})
                 d.save(f)
-            assert "PT A sentence in English." in " ".join(pymupdf.open(run(".pdf", pdf))[0].get_text().split())
+            with pymupdf.open(run(".pdf", pdf)) as output:
+                assert "PT A sentence in English." in " ".join(output[0].get_text().split())
+                assert [link["uri"] for link in output[0].get_links()] == ["https://example.org/"]
             assert (folder / "pdf" / "translations.json").exists()  # o que já foi traduzido fica guardado para continuar
     finally:
         documents.translate_line = real
@@ -752,7 +829,8 @@ def test_pages_sent_together_are_split_by_size():
     with tempfile.TemporaryDirectory() as folder:
         app.VIDEOS, real = Path(folder), app.VIDEOS
         try:
-            job = asyncio.run(app.upload_files(Upload(b"abc", b"de", b"fg"), "image", "pt", "pag 1.png", "4,3"))
+            job = asyncio.run(app.upload_files(Upload(b"abc", b"de", b"fg"), "image", "pt", "pag 1.png", "4,3", "rtl"))
+            assert job["direction"] == "rtl"
             assert [(app.VIDEOS / job["id"] / f"source-{i}").read_bytes() for i in (0, 1)] == [b"abcd", b"efg"]
             for chunks, sizes in (((b"abc",), "4"), ((b"abcdef",), "4")):  # faltando ou sobrando
                 try:

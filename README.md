@@ -57,11 +57,12 @@ Para uma tirinha da internet, um quadrinho ou um mangá:
    - Placas e letreiros saem em letra reta, como nas placas de verdade; falas e efeitos, em letra de quadrinho. Placas e efeitos são traduzidos à parte, sem misturar com o contexto das falas.
 3. Em **Ver**, compare a página **Traduzida** com a **Original** e passe as páginas com ← e →. Ao lado fica o que foi lido em cada bloco, a tradução e onde ele estava, para conferir. Baixe a página em PNG ou o capítulo inteiro em `.cbz`, que os leitores de quadrinhos abrem.
 
-- No mangá, os balões são traduzidos da direita para a esquerda, na ordem de leitura.
+- **Ordem dos balões** controla a sequência usada como contexto e na lista de conferência. No modo automático, o programa considera os caracteres japoneses nas falas. Para mangás em inglês ou português, selecione **Direita para esquerda (mangá)** antes de enviar. Para quadrinhos ocidentais, use **Esquerda para direita**. A escolha não muda a ordem das páginas.
+- A leitura agrupa balões que se sobrepõem na vertical. Páginas com quadros irregulares podem exigir conferência. Em espaços muito pequenos a tradução pode ficar difícil de ler. Consulte o texto ao lado da imagem.
 - Onde o texto fora de balão estava, o fundo é refeito por estimativa e pode ficar liso demais em cima de desenho com textura.
 - Símbolos que o detector corta pela metade, como uma seta ao lado da palavra, ficam como estão, e a tradução vai ao lado deles.
 - Placas de uma palavra só podem sair ambíguas: "OPEN" sozinho pode virar "ABRA" em vez de "ABERTO".
-- Com o TranslateGemma 12B instalado (`ollama pull translategemma:12b`, 8,1 GB), as imagens são traduzidas também por ele, que acerta bem mais gíria e frase curta que o Gemma de 4B ("ABSOLUTE CINEMA" vira "CINEMA ABSOLUTO"). Numa placa de 8 GB, os dois modelos ficam abertos juntos por 5 minutos depois de cada imagem; parte do 12B roda no processador. A primeira imagem espera os dois abrirem (uns 45 s); as seguintes levam de 4 a 20 s, e uns 35 s com muitos textos (8, no japonês). Com pouca memória RAM livre o Windows às vezes tira o 12B da memória e uma imagem demora mais de um minuto. Ao traduzir um vídeo ou ligar a legenda ao vivo, o 12B sai da placa para o Whisper caber. Sem ele, ou se ele não abrir por falta de memória de vídeo, fica a tradução do Gemma de 4B.
+- Com o TranslateGemma 12B instalado (`ollama pull translategemma:12b`, 8,1 GB), o programa também usa esse modelo para revisar falas e placas. Na configuração para 8 GB de VRAM, parte do modelo roda no processador. Carregar os dois modelos pode levar mais de um minuto, especialmente com pouca RAM livre. O Ollama recebe um prazo de 45 segundos de inatividade por modelo. Se o modelo maior estiver ausente ou não puder abrir, o programa usa a tradução do Gemma 4B.
 - Mesmo assim, é um tradutor local, menor que o do Google: trocadilhos e frases divididas entre o topo e o pé de um meme podem sair erradas. Confira ao lado de cada bloco o que foi lido e traduzido.
 - Letra muito estilizada, como kana desenhado à mão no mangá ou fonte de meme com contorno, pode ser lida errada ("DAITAKU" virou "DATAKU").
 - Letras encostadas no desenho, como uma legenda passando por cima de um bicho de pelúcia, podem ficar sem apagar em parte.
@@ -70,7 +71,11 @@ Para uma tirinha da internet, um quadrinho ou um mangá:
 
 1. Em **Traduzir documentos**, escolha o idioma e envie um PDF, EPUB, Word (`.docx`) ou texto (`.txt`).
 2. A tradução vai parágrafo por parágrafo, lembrando dos dois anteriores para manter nomes e termos iguais. Um livro inteiro leva tempo: o andamento mostra o parágrafo atual, e se o programa for fechado a tradução continua de onde parou.
-3. Baixe a tradução no mesmo formato. No PDF, cada parágrafo fica no mesmo lugar da página, com o mesmo tamanho e cor, e as figuras continuam lá. No Word e no EPUB, a formatação de cada parágrafo é mantida, mas negrito ou itálico no meio de uma frase se perdem.
+3. Baixe a tradução no mesmo formato. No PDF, o texto ocupa a área original e pode encolher para caber. Blocos sem alteração ficam intactos. Os links da web são mantidos nas posições originais.
+
+- Word e EPUB mantêm os elementos de formatação, inclusive destaques e links. O programa tenta traduzir a frase inteira e alinhar os trechos. Quando isso falha, traduz cada trecho separadamente. Confira a concordância e a posição de destaques em frases com muitas mudanças de estilo.
+- O EPUB segue a ordem dos capítulos indicada pelo livro, quando disponível, e preserva código, fórmulas e imagens. O TXT mantém a marca UTF-8 e as quebras entre parágrafos. Parágrafos muito longos são divididos em trechos com contexto.
+- A retomada verifica se o texto extraído e o idioma ainda correspondem à tradução salva. Trabalhos antigos de Word e EPUB que estavam incompletos precisam traduzir os trechos novamente para preservar a formatação. Os arquivos já concluídos continuam disponíveis.
 
 - PDF escaneado (só imagem das páginas) não tem texto para ler: use **Traduzir imagens**.
 - Livros com proteção contra cópia (DRM) e PDFs com senha não podem ser traduzidos.

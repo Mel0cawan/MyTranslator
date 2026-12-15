@@ -244,7 +244,8 @@ def add_link(url: str = Body(), target: str = Body(), voice: str = Body(), cours
 
 
 @app.post("/api/files")
-async def upload_files(request: Request, kind: str, target: str, name: str, sizes: str):
+async def upload_files(request: Request, kind: str, target: str, name: str, sizes: str,
+                       direction: Literal["auto", "ltr", "rtl"] = "auto"):
     """Imagens e documentos. Várias imagens (as páginas de um capítulo) chegam juntas, uma depois da outra, e
     sizes diz onde cada uma termina."""
     try:
@@ -262,6 +263,8 @@ async def upload_files(request: Request, kind: str, target: str, name: str, size
         raise HTTPException(422, "Envie um PDF, EPUB, Word (.docx) ou texto (.txt).")
     job = {"id": uuid.uuid4().hex, "kind": kind, "name": Path(name).stem.strip()[:200] or "Sem nome", "ext": ext,
            "target": target, "course": "", "order": 0, "created": time.time()}
+    if kind == "image":
+        job["direction"] = direction
     folder = VIDEOS / job["id"]
     folder.mkdir()
     left, index, out = list(sizes), 0, None
