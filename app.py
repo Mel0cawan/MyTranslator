@@ -42,7 +42,7 @@ RUN = {"video": process, "image": translate_images, "document": translate_docume
 jobs: dict[str, dict] = {}
 restore_warnings: list[str] = []
 todo: queue.Queue[str] = queue.Queue()
-saving = threading.Lock()  # o worker e a tela Organizar podem gravar o mesmo job.json
+saving = threading.RLock()  # serializa inclusão, gravação e exclusão de job.json
 gpu = threading.Lock()  # a placa de vídeo é uma só: tradução de vídeos e legenda ao vivo se revezam
 live = {"on": False, "status": "", "error": "", "target": "", "program": "", "lines": []}  # só na memória, nunca no disco
 live_stop = threading.Event()
@@ -67,12 +67,16 @@ def save_job(job):
 
 
 def enqueue(job, *, persist=True):
-    job.update(status="queued", step="prepare", progress=0, error=None)
-    jobs[job["id"]] = job
-    if persist:
-        save_job(job)
-    todo.put(job["id"])
-    return job
+    with saving:
+        queued = dict(job, status="queued", step="prepare", progress=0, error=None)
+        if persist:
+            try:
+                save_job(queued)
+            except OSError as exc:
+                raise HTTPException(507, "Não foi possível salvar a tarefa. Confira o espaço e as permissões da pasta videos.") from exc
+        jobs[queued["id"]] = queued
+        todo.put(queued["id"])
+        return queued.copy()
 
 
 def new_job(name, target, voice, course, **extra):
@@ -85,7 +89,8 @@ def new_job(name, target, voice, course, **extra):
 
 def next_order(course):
     """Posição logo depois da última aula do curso."""
-    return max((j["order"] for j in jobs.values() if j["course"] == course), default=-1) + 1
+    with saving:
+        return max((j["order"] for j in jobs.values() if j["course"] == course), default=-1) + 1
 
 
 def find(video_id):
@@ -97,17 +102,20 @@ def find(video_id):
 def worker():
     while True:
         video_id = todo.get()
-        job = jobs.get(video_id)
-        if not job:
+        if video_id not in jobs:
             continue
 
         def report(step, fraction, **data):
-            if video_id not in jobs:
+            if jobs.get(video_id) is not job:
                 raise Cancelled
             job.update(step=step, progress=round(fraction, 3), **data)
 
         with gpu, translation_session():  # com a legenda ao vivo ligada, o vídeo espera na fila
-            job["status"] = "processing"
+            with saving:
+                job = jobs.get(video_id)
+                if not job or job["status"] != "queued":  # cancelada enquanto esperava a GPU
+                    continue
+                job["status"] = "processing"
             try:
                 RUN[job.get("kind", "video")](VIDEOS / video_id, job, report)
                 job["status"] = "ready"
@@ -118,14 +126,15 @@ def worker():
             except Exception as e:
                 traceback.print_exc()
                 job.update(status="error", error=f"Esta etapa falhou. Tente de novo. Detalhe técnico: {str(e)[:300]}")
-        if video_id in jobs:
-            try:
-                save_job(job)
-            except OSError:
-                logging.exception("Falha ao salvar a tarefa %s", video_id)
-                job.update(status="error", error="Não foi possível salvar a tarefa. Confira o espaço e as permissões da pasta videos.")
-        else:
-            shutil.rmtree(VIDEOS / video_id, ignore_errors=True)
+        with saving:
+            if video_id not in jobs:
+                shutil.rmtree(VIDEOS / video_id, ignore_errors=True)
+            elif jobs[video_id] is job:
+                try:
+                    save_job(job)
+                except OSError:
+                    logging.exception("Falha ao salvar a tarefa %s", video_id)
+                    job.update(status="error", error="Não foi possível salvar a tarefa. Confira o espaço e as permissões da pasta videos.")
 
 
 class SavedJob(BaseModel, strict=True, allow_inf_nan=False):
@@ -208,7 +217,9 @@ def languages():
 @app.get("/api/videos")
 def list_videos():
     # cursos em ordem alfabética, "Sem curso" no fim; aulas na ordem escolhida
-    return sorted(jobs.values(), key=lambda j: (j["course"] == "", j["course"].lower(), j["order"], j["created"]))
+    with saving:
+        snapshot = [job.copy() for job in jobs.values()]
+    return sorted(snapshot, key=lambda j: (j["course"] == "", j["course"].lower(), j["order"], j["created"]))
 
 
 @app.post("/api/videos")
@@ -304,34 +315,42 @@ class Lesson(BaseModel):
 @app.post("/api/organize")
 def organize(lessons: list[Lesson]):
     """Grava a tela Editar playlist: nome, playlist e posição de cada vídeo, na ordem recebida."""
-    for lesson in lessons:  # confere tudo antes, para não salvar pela metade
-        find(lesson.id)
-        if not lesson.name.strip():
-            raise HTTPException(422, "Todo vídeo precisa de um nome.")
-    for position, lesson in enumerate(lessons):
-        job, course = jobs[lesson.id], lesson.course.strip()[:200]
-        # quem muda de curso entra no fim do curso novo
-        order = position if course == job["course"] else next_order(course)
-        job.update(name=lesson.name.strip()[:200], course=course, order=order)
-        save_job(job)
+    with saving:
+        for lesson in lessons:
+            find(lesson.id)
+            if not lesson.name.strip():
+                raise HTTPException(422, "Todo vídeo precisa de um nome.")
+        for position, lesson in enumerate(lessons):
+            job, course = jobs[lesson.id], lesson.course.strip()[:200]
+            order = position if course == job["course"] else next_order(course)
+            changes = dict(name=lesson.name.strip()[:200], course=course, order=order)
+            try:
+                save_job({**job, **changes})
+            except OSError as exc:
+                raise HTTPException(507, "Não foi possível salvar todas as alterações da playlist.") from exc
+            job.update(changes)
 
 
 @app.post("/api/videos/{video_id}/retry")
 def retry(video_id: str):
-    job = find(video_id)
-    if job["status"] != "error":
-        raise HTTPException(409)
-    return enqueue(job)
+    with saving:
+        job = find(video_id)
+        if job["status"] != "error":
+            raise HTTPException(409)
+        return enqueue(job)
 
 
 @app.delete("/api/videos/{video_id}")
 def delete(video_id: str):
-    job = find(video_id)
-    del jobs[video_id]
-    # sem job.json a pasta some no próximo início, mesmo se algum arquivo estiver em uso agora
-    (VIDEOS / video_id / "job.json").unlink(missing_ok=True)
-    if job["status"] != "processing":  # em andamento: quem apaga é o worker, ao parar
-        shutil.rmtree(VIDEOS / video_id, ignore_errors=True)
+    with saving:
+        job = find(video_id)
+        try:
+            (VIDEOS / video_id / "job.json").unlink(missing_ok=True)
+        except OSError as exc:
+            raise HTTPException(409, "Não foi possível excluir a tarefa. Confira as permissões da pasta videos.") from exc
+        del jobs[video_id]
+        if job["status"] != "processing":  # em andamento: quem apaga é o worker, ao parar
+            shutil.rmtree(VIDEOS / video_id, ignore_errors=True)
 
 
 @app.get("/api/videos/{video_id}/{file}")

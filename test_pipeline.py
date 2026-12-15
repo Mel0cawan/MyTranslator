@@ -168,6 +168,51 @@ def test_restore_preserves_files_and_resumes_only_valid_pending_jobs():
         assert app.jobs["z"]["course"] == "" and app.jobs["z"]["order"] == 0
 
 
+def test_failed_queue_write_never_publishes_or_loses_a_job():
+    import queue
+    from unittest.mock import patch
+    from fastapi import HTTPException
+    import app
+
+    old = {"id": "old", "status": "error", "error": "interrompida", "name": "Original", "course": ""}
+    with patch.multiple(app, jobs={"old": old}, todo=queue.Queue()), \
+            patch.object(app, "save_job", side_effect=OSError("disk full")):
+        for action in (lambda: app.enqueue({"id": "new"}), lambda: app.retry("old"),
+                       lambda: app.organize([app.Lesson(id="old", name="Nova", course="")])):
+            try:
+                action()
+                raise AssertionError("aceitou uma gravação que falhou")
+            except HTTPException as error:
+                assert error.status_code == 507
+        assert set(app.jobs) == {"old"} and app.todo.empty()
+        assert old["status"] == "error" and old["error"] == "interrompida" and old["name"] == "Original"
+
+
+def test_cancelled_job_never_runs_after_waiting_for_gpu():
+    from contextlib import contextmanager
+    from unittest.mock import Mock, patch
+    import app
+
+    @contextmanager
+    def wait_for_gpu():
+        app.delete("job")
+        yield
+
+    pending, process = Mock(), Mock()
+    pending.get.side_effect = ["job", StopIteration]
+    with tempfile.TemporaryDirectory() as tmp, patch.multiple(
+        app, VIDEOS=Path(tmp), gpu=wait_for_gpu(), jobs={"job": {"id": "job", "status": "queued"}},
+        todo=pending, RUN={"video": process}
+    ):
+        (Path(tmp) / "job").mkdir()
+        try:
+            app.worker()
+        except StopIteration:
+            pass
+        process.assert_not_called()
+        assert not app.jobs and not (Path(tmp) / "job").exists()
+
+
 def test_worker_continues_after_save_failure():
     from unittest.mock import Mock, patch
     import app
@@ -545,6 +590,14 @@ def test_text_follows_both_parts_of_an_l_shaped_panel_and_fills_an_oval_once():
     cv2.ellipse(oval, (150, 100), (140, 90), 0, 0, 360, 1, -1)
     (cx, cy, w, h), = text_areas(oval)
     assert w > 150 and h > 90 and oval[int(cy - h / 2):int(cy + h / 2), int(cx - w / 2):int(cx + w / 2)].all()
+
+
+def test_truncated_image_revision_does_not_replace_the_complete_draft():
+    from unittest.mock import patch
+    from images import pick
+    with patch.object(pipeline, "ollama", return_value={"message": {"content": "O gato"}, "done_reason": "length"}):
+        revision = pipeline.translate_plain("The cat ran away", "en", "pt")
+        assert pick("The cat ran away", "O gato fugiu", revision) == "O gato fugiu"
 
 
 def test_image_translator_gets_its_exact_prompt_and_loses_quotes():

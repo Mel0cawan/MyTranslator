@@ -707,6 +707,7 @@ function work(v) {
 }
 
 function languageName(code) {  // o vídeo pode estar em um idioma que não oferecemos como destino
+  if (typeof code !== "string" || !/^[a-z]{2,3}$/i.test(code)) return "Idioma de origem";
   if (languages[code]) return languages[code];
   const name = new Intl.DisplayNames("pt-BR", { type: "language" }).of(code);
   return name[0].toUpperCase() + name.slice(1);
@@ -1007,8 +1008,8 @@ $("#confirm-delete").onclose = async () => {
   try {
     if (choice === "keep") await api("organize", json(items.map(v => ({ id: v.id, name: v.name, course: "" }))));
     for (const v of choice === "all" ? items : []) {
-      localStorage.removeItem("position-" + v.id);
       await api("videos/" + v.id, { method: "DELETE" });
+      localStorage.removeItem("position-" + v.id);
     }
     closed.delete(editing);
     select(null);
@@ -1049,13 +1050,20 @@ $("#edit-video form").onsubmit = async e => {
   } catch (err) { $("#edit-notice").textContent = err.message; }
 };
 
-$("#retry").onclick = async () => { await api(`videos/${selected}/retry`, { method: "POST" }).catch(() => {}); refresh(); };
+async function retryJob(id) {
+  try { await api(`videos/${id}/retry`, { method: "POST" }); }
+  catch (e) { alert(e.message); }
+  await refresh();
+}
+$("#retry").onclick = () => retryJob(selected);
 document.querySelectorAll("section .delete:not(#delete-playlist)").forEach(button => button.onclick = async () => {
   const v = videos.find(v => v.id === selected);
   if (!confirm(`${button.textContent} "${v.name}"?\n\nA cópia dentro do MyTranslator é apagada. Seu arquivo original continua onde está.`)) return;
   select(null);
-  localStorage.removeItem("position-" + v.id);
-  await api("videos/" + v.id, { method: "DELETE" }).catch(() => {});
+  try {
+    await api("videos/" + v.id, { method: "DELETE" });
+    localStorage.removeItem("position-" + v.id);
+  } catch (e) { alert(e.message); }
   refresh();
 });
 
@@ -1220,7 +1228,7 @@ function renderFiles() {
     if (f.status === "ready") actions.append(el("a", { className: f.kind === "image" ? "plain" : "primary", href: `/api/videos/${f.id}/${translatedFile(f)}?download=true`, download: "" },
       f.kind === "image" ? "Baixar" : "Baixar tradução"));
     if (f.status === "ready" && f.ext === ".pdf" && f.kind === "document") actions.append(el("a", { className: "plain", href: `/api/videos/${f.id}/translated.pdf`, target: "_blank" }, "Abrir"));
-    if (f.status === "error") actions.append(el("button", { id: "retry-" + f.id, className: "primary", onclick: async () => { await api(`videos/${f.id}/retry`, { method: "POST" }).catch(() => {}); refresh(); } }, "Tentar de novo"));
+    if (f.status === "error") actions.append(el("button", { id: "retry-" + f.id, className: "primary", onclick: () => retryJob(f.id) }, "Tentar de novo"));
     actions.append(el("button", { id: "delete-" + f.id, className: "plain delete", onclick: () => removeUpload(f) }, busy(f) ? "Cancelar" : "Excluir"));
     const item = el("li", {id:"upload-" + f.id, tabIndex:-1}, el("div", {}, el("b", {}, f.name), el("small", { className: f.status }, fileState(f))), actions);
     if (f.status === "processing") {
@@ -1235,7 +1243,8 @@ function renderFiles() {
 
 async function removeUpload(f) {
   if (!confirm(`${busy(f) ? "Cancelar a tradução de" : "Excluir"} "${f.name}"?\n\nA cópia dentro do MyTranslator é apagada. Seu arquivo original continua onde está.`)) return;
-  await api("videos/" + f.id, { method: "DELETE" }).catch(() => {});
+  try { await api("videos/" + f.id, { method: "DELETE" }); }
+  catch (e) { alert(e.message); }
   refresh();
 }
 

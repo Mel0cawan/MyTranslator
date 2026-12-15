@@ -465,6 +465,8 @@ def translate_plain(text, source, target):
     # shortcut: 16 camadas é para placa de 8 GB dividida com outros programas; numa placa maior, subir
     reply = ollama("chat", timeout=900, model=IMAGE_TRANSLATOR, messages=[{"role": "user", "content": prompt}],
                    options={"temperature": 0, "num_ctx": 2048, "num_predict": 200, "num_gpu": 16})
+    if reply.get("done_reason") == "length":
+        return None  # mantém o rascunho completo em vez da revisão interrompida
     translation = reply["message"]["content"].strip()
     if "\n" not in text:
         translation = translation.split("\n")[0]  # uma opção por linha ("Que transtorno.\nQue saco."): fica a primeira
@@ -478,7 +480,7 @@ def translate_plain(text, source, target):
         translation = re.sub(r"\((?:a|o|as|os)\)", "", translation)  # "obrigado(a)": fica "obrigado"
     if len(translation) > 1 and translation[0] in '"“' and translation[-1] in '"”' and text[0] not in '"“':
         translation = translation[1:-1]
-    return remember(key, translation) if reply.get("done_reason") != "length" else translation
+    return remember(key, translation)
 
 
 def translate(data, target, transcript, progress):
