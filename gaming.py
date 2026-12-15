@@ -5,7 +5,7 @@ from collections import deque
 
 import cv2
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 import gaming_win as win
 from images import CJK, FONT, FONTS, SIGN, fit, same_text
@@ -68,13 +68,25 @@ def blocks(found, size):
     return result
 
 
-def paint(size, labels, target):
+def paint(size, labels, target, backgrounds=None, offset=(0, 0)):
     """Cobre só os retângulos reconhecidos. Usa a fonte indicada para o idioma de destino."""
     page = Image.new("RGBA", size)
     path = FONTS / FONT.get(target, SIGN)
+    for i, (block, translation) in enumerate(labels):
+        x, y, r, b = block["box"]
+        w, h = r - x, b - y
+        x, y = x - offset[0], y - offset[1]
+        if backgrounds is None:
+            ImageDraw.Draw(page).rounded_rectangle((x - 3, y - 2, x + w + 2, y + h + 1), 4, fill=(10, 16, 24, 245))
+        else:
+            # Suaviza os caracteres originais e limita o brilho sob as letras brancas.
+            blurred = backgrounds[i].filter(ImageFilter.GaussianBlur(max(3, block["line"] * .27)))
+            blurred = Image.blend(blurred, Image.new("RGB", (w, h), (8, 12, 18)), .56)
+            page.paste(blurred, (x, y))
     for block, translation in labels:
         x, y, r, b = block["box"]
         w, h = r - x, b - y
+        x, y = x - offset[0], y - offset[1]
         font, (lines,), step = fit(translation, [((0, 0), w, h)], path, block["line"] * .9, target in FONT)
         text = "\n".join(lines)
         spacing = max(1, round(step - font.size))
@@ -83,7 +95,6 @@ def paint(size, labels, target):
         ink = Image.new("RGBA", (max(1, right - left), max(1, bottom - top)))
         ImageDraw.Draw(ink).multiline_text((-left, -top), text, fill="white", **opts)
         ink.thumbnail((w, h), Image.Resampling.LANCZOS)
-        ImageDraw.Draw(page).rounded_rectangle((x - 3, y - 2, r + 2, b + 1), 4, fill=(10, 16, 24, 245))
         page.alpha_composite(ink, (x + (w - ink.width) // 2, y + (h - ink.height) // 2))
     return page
 
@@ -104,18 +115,44 @@ def still_visible(frame, current):
         return cv2.Canny(crop, 65, 150)
 
     a, b = edges(frame), edges(current)
-    if np.array_equal(a, b):
-        return True
     if not cv2.countNonZero(a):
-        return False
-    matched = cv2.bitwise_and(a, cv2.dilate(b, np.ones((3, 3), np.uint8)))
-    return cv2.countNonZero(matched) >= .68 * max(1, cv2.countNonZero(a))
+        return not cv2.countNonZero(b) and np.mean(cv2.absdiff(np.asarray(frame), np.asarray(current))) < 8
+    kernel = np.ones((3, 3), np.uint8)
+    def matches(src, dst):
+        matched = cv2.bitwise_and(src, cv2.dilate(dst, kernel))
+        return cv2.countNonZero(matched) >= .68 * cv2.countNonZero(src)
+    return matches(a, b) and matches(b, a)
+
+
+def label_bounds(labels):
+    left, top, right, bottom = zip(*(item["box"] for item, _ in labels))
+    return min(left), min(top), max(right), max(bottom)
+
+
+def refresh_labels(scene, labels, originals, blur):
+    """Valida cada ocorrência durante o OCR e a tradução, mesmo quando o modelo demora."""
+    x, y = scene[:2]
+    valid, backgrounds = [], [] if blur else None
+    if not labels:
+        return valid, backgrounds
+    # Uma única captura por atualização, mesmo em menus com muitos itens.
+    dx, dy, r, b = label_bounds(labels)
+    frame = win.capture((x + dx, y + dy, x + r, y + b))
+    for label, original in zip(labels, originals):
+        left, top, right, bottom = label[0]["box"]
+        current = frame.crop((left - dx, top - dy, right - dx, bottom - dy))
+        if current == original or still_visible(original, current):
+            valid.append(label)
+            if blur:
+                backgrounds.append(current)
+    return valid, backgrounds
 
 
 class Session:
-    def __init__(self, source, target, area, state, stop):
+    def __init__(self, source, target, area, state, stop, background="blur"):
         self.source, self.target, self.area = source, target, area
         self.state, self.stop = state, stop
+        self.background = background
         self.scene = None
         self.output = None
         self.error = None
@@ -142,6 +179,7 @@ class Session:
             scene = self.scene
             if scene is not last_scene:
                 previous, visible, last_scene = None, {}, scene
+                history.clear()
             if not scene:
                 self.state.update(status="waiting", count=0)
                 self.stop.wait(.15)
@@ -150,7 +188,7 @@ class Session:
                 self.stop.wait(.06)
                 continue
             frame = win.capture(scene)
-            if self.scene is not scene or self.stop.is_set():
+            if self.scene is not scene or self.stop.is_set() or win.bounds(self.source, self.area) != scene:
                 continue
             sample = signature(frame)
             if unchanged(previous, sample):
@@ -158,7 +196,8 @@ class Session:
                 continue
             previous = sample
             if sample.max() < 6:
-                self.output = (scene, [])
+                visible.clear()
+                self.output = (scene, [], [])
                 self.state.update(status="black", count=0, detected=0)
                 self.stop.wait(.25)
                 continue
@@ -168,11 +207,17 @@ class Session:
                 continue
             visible = {item["text"]: visible[item["text"]] for item in detected if item["text"] in visible}
 
+            originals = {}
+
             def publish():
                 labels = [(item, visible[item["text"]]) for item in detected
                           if item["text"] in visible and not same_text(item["text"], visible[item["text"]])]
-                self.output = (scene, labels)
-                self.state.update(count=len(labels), detected=len(detected))
+                boxes = [item["box"] for item, _ in labels]
+                for box in boxes:
+                    if box not in originals:
+                        originals[box] = frame.crop(box)
+                self.output = (scene, labels, [originals[box] for box in boxes])
+                self.state.update(detected=len(detected))
 
             publish()
             for item in detected:
@@ -196,9 +241,8 @@ class Session:
                 x, y = scene[:2]
                 current = win.capture((x + left, y + top, x + right, y + bottom))
                 if not still_visible(frame.crop(item["box"]), current):
-                    self.output = (scene, [])
                     previous = None
-                    break
+                    continue
                 visible[text] = translated
                 if dialogue and translated != text:
                     history.append({"text": text, "translation": translated})
@@ -213,6 +257,7 @@ class Session:
                 self.state["hotkey"] = overlay.hotkey
                 reader.start()
                 shown = None
+                checked, refresh_at = None, 0
                 start = time.monotonic() + (2 if "rect" in self.source else 0)
                 while not self.stop.wait(.06) and overlay.pump():
                     rect = win.bounds(self.source, self.area) if time.monotonic() >= start else None
@@ -222,13 +267,29 @@ class Session:
                         overlay.hide()
                         shown = None
                     output = self.output
-                    if rect and output and output[0] is self.scene and shown != output:
-                        if output[1]:
-                            x, y, r, b = rect
-                            overlay.show((x, y), paint((r - x, b - y), output[1], self.target))
-                        else:
-                            overlay.hide()
-                        shown = output
+                    if not rect or not output or output[0] is not self.scene:
+                        continue
+                    if checked is output and time.monotonic() < refresh_at:
+                        continue
+                    checked = output
+                    labels, backgrounds = refresh_labels(*output, self.background == "blur")
+                    refresh_at = time.monotonic() + .25
+                    if shown == (labels, backgrounds):
+                        continue
+                    if labels:
+                        # Limita também o bitmap do Windows à região ocupada pelas traduções.
+                        left, top, right, bottom = label_bounds(labels)
+                        x, y = max(0, left - 3), max(0, top - 2)
+                        r = min(rect[2] - rect[0], right + 3)
+                        b = min(rect[3] - rect[1], bottom + 2)
+                        page = paint((r - x, b - y), labels, self.target, backgrounds, (x, y))
+                        if self.stop.is_set() or win.bounds(self.source, self.area) != rect:
+                            continue
+                        overlay.show((rect[0] + x, rect[1] + y), page)
+                    else:
+                        overlay.hide()
+                    self.state["count"] = len(labels)
+                    shown = (labels, backgrounds)
         finally:
             self.stop.set()
             self.state["status"] = "stopping"

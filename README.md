@@ -48,7 +48,7 @@ Para aulas que não dá para baixar, como os cursos da Udemy, assista no própri
 1. Abra o jogo e o Ollama. Use o jogo em janela ou tela cheia sem bordas.
 2. Em **Gaming**, selecione a janela do jogo ou um monitor. Se o jogo foi aberto depois, use **Atualizar janelas**.
 3. Para menus, escolha **Toda a área selecionada**. Para jogos com legendas na parte de baixo, **Diálogos nos 40% inferiores** reduz a área processada e evita ler o restante da interface.
-4. Escolha o idioma, clique em **Ligar tradução** e volte ao jogo. O primeiro carregamento do modelo pode levar alguns segundos. A tradução aparece em caixas escuras sobre os textos, sem interceptar cliques.
+4. Escolha o idioma e o **Fundo da tradução**. O padrão **Desfocado** suaviza a imagem atrás do texto branco. Use **Escuro sólido** para obter mais contraste. Clique em **Ligar tradução** e volte ao jogo. O primeiro carregamento do modelo pode levar alguns segundos. A tradução aparece sobre o texto original, sem interceptar cliques.
 5. Para encerrar, use **Ctrl+Alt+F8** quando o atalho estiver indicado na tela ou **Desligar tradução**. Fechar apenas a interface do navegador não encerra o servidor. A sobreposição some ao desligar, mas a fila pode esperar a operação atual do modelo terminar.
 
 O modo janela lê a área visível do jogo em primeiro plano. A sobreposição acompanha a janela e some ao minimizar ou trocar de aplicativo. No modo monitor, a captura continua ao mudar de aplicativo. Outros conteúdos visíveis na região selecionada, inclusive notificações sobre o jogo, podem ser lidos. As imagens ficam na memória do processo. O RapidOCR reconhece o texto e o Ollama local recebe os trechos para tradução. O programa não cria gravações nem adiciona as falas à biblioteca.

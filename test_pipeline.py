@@ -921,6 +921,41 @@ def test_game_groups_dialogue_without_joining_buttons():
     assert layer.getpixel((0, 0))[3] == 0
 
 
+def test_game_blurs_only_the_original_text_and_checks_repeated_labels():
+    from unittest.mock import patch
+    from PIL import Image, ImageDraw
+    import gaming
+    sample = Image.new("RGB", (150, 40), (35, 78, 190))
+    ImageDraw.Draw(sample).rectangle((16, 0, 20, 39), fill="white")
+    labels = [({"box": (10, y, 160, y + 40), "line": 40}, "Ir") for y in (10, 60)]
+    captured = Image.new("RGB", (150, 90))
+    captured.paste(sample, (0, 0))
+    with patch.object(gaming.win, "capture", return_value=captured) as capture:
+        valid, backgrounds = gaming.refresh_labels((100, 200, 300, 320), labels, [sample, sample], True)
+        capture.assert_called_once_with((110, 210, 260, 300))
+    assert valid == labels[:1]
+    page = gaming.paint((156, 44), valid, "pt", backgrounds, (7, 8))
+    assert page.getbbox() == (3, 2, 153, 42)
+    assert page.getpixel((18, 10))[0] > page.getpixel((45, 10))[0]
+    assert page.getpixel((21, 10))[2] > page.getpixel((21, 10))[0]
+    assert page.getchannel("R").getextrema()[1] == 255
+    assert not gaming.still_visible(Image.new("RGB", sample.size, "white"), Image.new("RGB", sample.size))
+
+
+def test_game_hotkey_stops_reader_and_closes_overlay():
+    from threading import Event
+    from unittest.mock import patch
+    import gaming
+    stop = Event()
+    session = gaming.Session({}, "pt", "full", {}, stop)
+    with patch.object(gaming.win, "Overlay") as factory, patch.object(session, "read", side_effect=lambda: stop.wait(2)):
+        overlay = factory.return_value.__enter__.return_value
+        overlay.pump.return_value = False
+        session.run()
+        factory.return_value.__exit__.assert_called_once()
+        assert stop.is_set() and session.state["status"] == "stopping"
+
+
 def test_game_drops_old_subtitles_and_reuses_unchanged_frames():
     import gaming
     from unittest.mock import patch

@@ -33,7 +33,7 @@ def check_ui(browser):
         key = url.removeprefix(root + "api/")
         if key == "gaming" and route.request.method == "POST":
             options = route.request.post_data_json
-            assert options == {"source": "window:2:3", "target": "pt", "area": "bottom"}
+            assert options == {"source": "window:2:3", "target": "pt", "area": "bottom", "background": "dark"}
             responses["gaming"] = dict(options, on=True, status="watching", count=2, detected=2, hotkey=True)
         if key == "gaming" and route.request.method == "DELETE":
             responses["gaming"] = {"on": False}
@@ -75,9 +75,12 @@ def check_ui(browser):
     page.click("#modes .gaming")
     page.select_option("#game-source", "window:2:3")
     page.select_option("#game-area", "bottom")
+    assert page.input_value("#game-background") == "blur"
+    page.select_option("#game-background", "dark")
     page.click("#game-start")
     page.wait_for_selector("#game-stop")
     assert page.locator("#game-source").is_disabled()
+    assert page.locator("#game-background").is_disabled() and page.input_value("#game-background") == "dark"
     assert "Ctrl+Alt+F8" in page.inner_text("#game-info")
     page.click("#game-stop")
     page.wait_for_selector("#game-start")

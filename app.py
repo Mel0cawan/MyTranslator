@@ -430,6 +430,7 @@ class GamingOptions(BaseModel):
     source: str
     target: str
     area: Literal["full", "bottom"] = "full"
+    background: Literal["blur", "dark"] = "blur"
 
 
 @app.get("/api/gaming/sources")
@@ -441,7 +442,10 @@ def gaming_sources(response: Response):
 @app.get("/api/gaming")
 def gaming_state(response: Response):
     response.headers["Cache-Control"] = "no-store"
-    return game.copy()
+    snapshot = game.copy()
+    if snapshot["on"] and game_stop.is_set():
+        snapshot["status"] = "stopping"
+    return snapshot
 
 
 def run_game(session):
@@ -467,8 +471,8 @@ def gaming_start(options: GamingOptions):
     try:
         game_stop.clear()
         game.update(on=True, status="loading", error="", count=0, detected=0, hotkey=False,
-                    source=options.source, target=options.target, area=options.area)
-        session = gaming.Session(source, options.target, options.area, game, game_stop)
+                    source=options.source, target=options.target, area=options.area, background=options.background)
+        session = gaming.Session(source, options.target, options.area, game, game_stop, options.background)
         threading.Thread(target=run_game, args=(session,), daemon=True).start()
     except Exception:
         game["on"] = False

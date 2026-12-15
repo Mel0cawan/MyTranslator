@@ -500,6 +500,10 @@ button:disabled { cursor:default; }
           <option value="bottom">Diálogos nos 40% inferiores</option>
         </select></label>
         <label>Traduzir para<select id="game-target" required></select></label>
+        <label>Fundo da tradução<select id="game-background">
+          <option value="blur">Desfocado</option>
+          <option value="dark">Escuro sólido</option>
+        </select></label>
       </div>
       <p class="hint" id="game-hint">Em janela, a leitura pausa quando o jogo perde o foco. Em um monitor, tudo que estiver visível na área escolhida pode ser lido, inclusive notificações. As capturas ficam apenas na memória.</p>
       <div class="actions">
@@ -819,7 +823,7 @@ function select(id) {
 }
 
 // ---------- tradução de tela ----------
-let game = {on:false}, gameTimer;
+let game = {on:false}, gameTimer, gameRequest = 0;
 const gameIdle = $("#game-detail").textContent;
 async function loadGameSources() {
   const box = $("#game-source"), before = box.value;
@@ -848,6 +852,7 @@ function renderGame() {
   for (const node of $("#game-form").querySelectorAll("select")) node.disabled = active;
   if (active) {
     $("#game-area").value = game.area;
+    $("#game-background").value = game.background;
     $("#game-target").value = game.target;
     $("#game-source").value = game.source;
   }
@@ -863,10 +868,18 @@ function renderGame() {
 
 async function pollGame() {
   clearTimeout(gameTimer);
+  const request = ++gameRequest;
   try {
-    game = await api("gaming");
+    const next = await api("gaming");
+    if (request !== gameRequest) return;
+    game = next;
     renderGame();
-  } catch (e) { $("#game-error").textContent = e.message; }
+  } catch (e) {
+    if (request !== gameRequest) return;
+    $("#game-error").textContent = e.message;
+    gameTimer = setTimeout(pollGame, 2000);
+    return;
+  }
   if (game.on) gameTimer = setTimeout(pollGame, 800);
 }
 $("#game-refresh").onclick = loadGameSources;
@@ -874,7 +887,8 @@ $("#game-form").onsubmit = async e => {
   e.preventDefault();
   $("#game-start").disabled = true;
   try {
-    await api("gaming", json({source:$("#game-source").value, target:$("#game-target").value, area:$("#game-area").value}));
+    await api("gaming", json({source:$("#game-source").value, target:$("#game-target").value,
+      area:$("#game-area").value, background:$("#game-background").value}));
     await pollGame();
   } catch (err) { $("#game-error").textContent = err.message; }
   finally { $("#game-start").disabled = false; }
@@ -1534,7 +1548,7 @@ function route() {
   if (mode === "home") renderLibrary();
   if (mode !== "videos") $("#video").pause();
   if (mode === "live") loadPrograms();
-  if (mode === "gaming") loadGameSources();
+  if (mode === "gaming") { loadGameSources(); pollGame(); }
   const files = FILE_MODES[mode];
   if (files) {
     viewing = null;
