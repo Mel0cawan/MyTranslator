@@ -26,6 +26,7 @@ monitor_cb = c.WINFUNCTYPE(w.BOOL, w.HMONITOR, w.HDC, c.POINTER(w.RECT), w.LPARA
 bind(user, "EnumWindows", w.BOOL, window_cb, w.LPARAM)
 bind(user, "EnumDisplayMonitors", w.BOOL, w.HDC, ptr, monitor_cb, w.LPARAM)
 bind(user, "GetMonitorInfoW", w.BOOL, w.HMONITOR, ptr)
+bind(user, "MonitorFromRect", w.HMONITOR, ptr, w.DWORD)
 bind(user, "GetWindowTextW", integer, hwnd, w.LPWSTR, integer)
 bind(user, "GetWindowThreadProcessId", w.DWORD, hwnd, c.POINTER(w.DWORD))
 bind(user, "GetClientRect", w.BOOL, hwnd, c.POINTER(w.RECT))
@@ -94,6 +95,41 @@ def sources():
         user.EnumDisplayMonitors(None, None, monitor, 0)
         user.EnumWindows(window, 0)
     return result
+
+
+class MonitorInfo(c.Structure):
+    _fields_ = [("size", w.DWORD), ("monitor", w.RECT), ("work", w.RECT),
+                ("flags", w.DWORD), ("device", w.WCHAR * 32)]
+
+
+class DisplayAdapter(c.Structure):
+    _fields_ = [("device", w.WCHAR * 32), ("handle", w.UINT), ("luid", w.DWORD * 2), ("source", w.UINT)]
+
+
+def capture_blocked(rect):
+    """Verifica a saída real. O tamanho de uma janela sem bordas também pode ser o do monitor."""
+    monitor = user.MonitorFromRect(c.byref(w.RECT(*rect)), 0)
+    info = MonitorInfo(c.sizeof(MonitorInfo))
+    if not monitor or not user.GetMonitorInfoW(monitor, c.byref(info)):
+        return False
+    try:
+        open_adapter = gdi.D3DKMTOpenAdapterFromGdiDisplayName
+        check = gdi.D3DKMTCheckVidPnExclusiveOwnership
+        close = gdi.D3DKMTCloseAdapter
+    except AttributeError:
+        return False
+    adapter = DisplayAdapter(info.device)
+    if open_adapter(c.byref(adapter)) != 0:
+        return False
+    try:
+        params = (w.UINT * 2)(adapter.handle, adapter.source)
+        status = check(params) & 0xffffffff
+        return status in (
+            0xC01E0342,  # STATUS_GRAPHICS_VIDPN_SOURCE_IN_USE
+            0xC01E0006,  # STATUS_GRAPHICS_PRESENT_OCCLUDED (Direct3D 9 em tela cheia)
+        )
+    finally:
+        close(c.byref(w.UINT(adapter.handle)))
 
 
 def bounds(source, area):

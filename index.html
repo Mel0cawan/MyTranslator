@@ -857,10 +857,12 @@ function renderGame() {
     $("#game-source").value = game.source;
   }
   const states = {loading:"Preparando o tradutor…", waiting:"Aguardando a janela selecionada", black:"Imagem escura. Se persistir, tente janela sem bordas.",
+    blocked:"Leitura pausada. O Windows não disponibilizou a imagem da tela.",
     reading:"Lendo a tela…", translating:"Traduzindo…", watching:"Tradução ligada", stopping:"Encerrando…"};
   $("#game-status").textContent = states[game.status] || "Tradução desligada";
   $("#game-detail").textContent = !active ? gameIdle : stopping ? "Concluindo a operação em curso." :
-    (game.status === "waiting" ? "Volte ao jogo para iniciar a leitura." :
+    (game.status === "blocked" ? "Se estiver em tela cheia exclusiva, mude para janela ou tela cheia sem bordas. Volte ao jogo para retomar a leitura." :
+     game.status === "waiting" ? "Volte ao jogo para iniciar a leitura." :
       `Textos detectados: ${game.detected} · Sobreposições: ${game.count}.`) +
     (game.hotkey ? " Ctrl+Alt+F8 desliga a tradução." : " Use o botão acima para desligar.");
   $("#game-error").textContent = game.error || "";

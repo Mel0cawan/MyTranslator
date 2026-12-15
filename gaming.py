@@ -188,7 +188,9 @@ class Session:
                 self.stop.wait(.06)
                 continue
             frame = win.capture(scene)
-            if self.scene is not scene or self.stop.is_set() or win.bounds(self.source, self.area) != scene:
+            if (self.scene is not scene or self.stop.is_set() or win.bounds(self.source, self.area) != scene
+                    or win.capture_blocked(scene)):
+                self.stop.wait(.06)
                 continue
             sample = signature(frame)
             if unchanged(previous, sample):
@@ -220,13 +222,32 @@ class Session:
                 self.state.update(detected=len(detected))
 
             publish()
+            misses, translated_any = 0, False
             for item in detected:
                 text = item["text"]
                 if text in visible:
                     continue
                 if self.scene is not scene or self.stop.is_set():
                     break
+                left, top, right, bottom = item["box"]
+                x, y = scene[:2]
+                region = (x + left, y + top, x + right, y + bottom)
+                original = frame.crop(item["box"])
+                # Um menu pode desaparecer durante a primeira tradução. Não enfileire o restante.
+                if translated_any:
+                    if win.bounds(self.source, self.area) != scene:
+                        break
+                    if not still_visible(original, win.capture(region)):
+                        previous = None
+                        misses += 1
+                        if misses >= 2:
+                            break
+                        continue
+                    misses = 0
+                    if self.scene is not scene or self.stop.is_set():
+                        break
                 self.state["status"] = "translating"
+                translated_any = True
                 dialogue = len(text) >= 18 or text.endswith((".", "?", "!", "。", "？", "！"))
                 try:
                     translated = translate_line(text, list(history) if dialogue else [], self.target, "game")
@@ -237,10 +258,7 @@ class Session:
                 if win.bounds(self.source, self.area) != scene:
                     break
                 # Confere apenas o trecho, sem copiar o monitor inteiro a cada frase.
-                left, top, right, bottom = item["box"]
-                x, y = scene[:2]
-                current = win.capture((x + left, y + top, x + right, y + bottom))
-                if not still_visible(frame.crop(item["box"]), current):
+                if not still_visible(original, win.capture(region)):
                     previous = None
                     continue
                 visible[text] = translated
@@ -255,17 +273,27 @@ class Session:
         try:
             with win.physical_pixels(), win.Overlay() as overlay:
                 self.state["hotkey"] = overlay.hotkey
-                reader.start()
+                self.state["status"] = "waiting"
                 shown = None
                 checked, refresh_at = None, 0
+                probe_at, last_rect = 0, None
                 start = time.monotonic() + (2 if "rect" in self.source else 0)
                 while not self.stop.wait(.06) and overlay.pump():
                     rect = win.bounds(self.source, self.area) if time.monotonic() >= start else None
+                    if rect and (rect != last_rect or time.monotonic() >= probe_at):
+                        self.state["blocked"] = win.capture_blocked(rect)
+                        probe_at = time.monotonic() + .25
+                    last_rect = rect
+                    if self.state.get("blocked"):
+                        rect = None
                     if rect != self.scene:
                         self.scene = rect
                         self.state.update(count=0, detected=0)
                         overlay.hide()
                         shown = None
+                        if rect and reader.ident is None:
+                            self.state["status"] = "loading"
+                            reader.start()
                     output = self.output
                     if not rect or not output or output[0] is not self.scene:
                         continue

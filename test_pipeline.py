@@ -980,6 +980,7 @@ def test_game_drops_old_subtitles_and_reuses_unchanged_frames():
             return (blank if stale and len(seen) == 2 else frame).crop(rect)
 
         with patch.object(gaming.win, "capture", capture), patch.object(gaming.win, "bounds", return_value=session.scene), \
+                patch.object(gaming.win, "capture_blocked", return_value=False), \
                 patch.object(gaming, "translate_line", return_value="Vamos!") as translate:
             session.scan(lambda *a, **kw: game_ocr((10, 10, 130, 60, "Let's go!")))
         assert translate.call_count == 1
@@ -1011,11 +1012,83 @@ def test_game_context_and_window_focus():
         return Image.new("RGB", (rect[2] - rect[0], rect[3] - rect[1]), "gray")
 
     with patch.object(win, "capture", capture), patch.object(win, "bounds", return_value=session.scene), \
+            patch.object(win, "capture_blocked", return_value=False), \
             patch.object(gaming, "translate_line", translate):
         session.scan(lambda *a, **kw: game_ocr((10, 10, 300, 40, "The door is locked."),
                                               (10, 80, 300, 110, "Can you open it?"),
                                               (10, 140, 100, 170, "Options")))
     assert history == [[], [{"text": "The door is locked.", "translation": "Tradução"}], []]
+
+
+def test_game_checks_display_ownership_and_closes_adapter():
+    import gaming_win as win
+    from unittest.mock import patch
+    with patch.object(win.user, "MonitorFromRect", return_value=1), \
+            patch.object(win.user, "GetMonitorInfoW", return_value=True), \
+            patch.object(win.gdi, "D3DKMTOpenAdapterFromGdiDisplayName", return_value=0), \
+            patch.object(win.gdi, "D3DKMTCheckVidPnExclusiveOwnership",
+                         side_effect=[0, 0xC01E0342, -1, win.c.c_long(0xC01E0006).value]), \
+            patch.object(win.gdi, "D3DKMTCloseAdapter") as close:
+        assert [win.capture_blocked((0, 0, 1920, 1080)) for _ in range(4)] == [False, True, False, True]
+        assert close.call_count == 4
+
+
+def test_game_skips_model_loading_when_capture_is_blocked():
+    import gaming
+    from threading import Event
+    from unittest.mock import patch
+    session = gaming.Session({}, "pt", "full", {}, Event())
+    with patch.object(gaming.win, "Overlay") as factory, \
+            patch.object(gaming.win, "bounds", return_value=(0, 0, 1920, 1080)), \
+            patch.object(gaming.win, "capture_blocked", return_value=True), patch.object(session, "read") as read:
+        factory.return_value.__enter__.return_value.pump.side_effect = [True, True, False]
+        session.run()
+        read.assert_not_called()
+        assert session.state["blocked"] and session.scene is None
+
+
+def test_game_pauses_and_recovers_from_exclusive_display():
+    import gaming
+    from threading import Event
+    from unittest.mock import patch
+    session = gaming.Session({}, "pt", "full", {}, Event())
+    rect = (0, 0, 1920, 1080)
+    scenes = []
+    def pump():
+        scenes.append((session.scene, session.state.get("blocked")))
+        return len(scenes) < 5
+
+    with patch.object(gaming.win, "Overlay") as factory, \
+            patch.object(gaming.win, "bounds", side_effect=[rect, rect, None, rect]), \
+            patch.object(gaming.win, "capture_blocked", side_effect=[False, True, False]), \
+            patch.object(gaming, "time") as clock, patch.object(session, "read", side_effect=lambda: session.stop.wait(2)):
+        clock.monotonic.side_effect = iter(range(50))
+        factory.return_value.__enter__.return_value.pump.side_effect = pump
+        session.run()
+    assert scenes[1:] == [(rect, False), (None, True), (None, True), (rect, False)]
+
+
+def test_game_skips_menu_after_scene_change():
+    import gaming
+    from threading import Event
+    from unittest.mock import patch
+    from PIL import Image
+    session = gaming.Session({}, "pt", "full", {}, Event())
+    session.scene = (0, 0, 300, 200)
+    def capture(rect):
+        if rect == session.scene:
+            return Image.new("RGB", (300, 200), "white")
+        return Image.new("RGB", (80, 20), "black")
+    def ocr(*a, **kw):
+        return game_ocr(*[(10, y, 90, y+20, label) for y, label in
+                          zip((10, 60, 110, 160), ("Play", "Options", "Credits", "Exit"))])
+    with patch.object(gaming.win, "bounds", return_value=session.scene), \
+            patch.object(gaming.win, "capture_blocked", return_value=False), \
+            patch.object(gaming.win, "capture", capture), patch.object(session.stop, "wait", side_effect=lambda _: session.stop.set()), \
+            patch.object(gaming, "translate_line", return_value="Jogar") as translate:
+        session.scan(ocr)
+    translate.assert_called_once_with("Play", [], "pt", "game")
+    assert not session.output[1]
 
 
 def test_game_rejects_stale_sources_and_releases_gpu_on_error():

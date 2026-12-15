@@ -82,6 +82,11 @@ def check_ui(browser):
     assert page.locator("#game-source").is_disabled()
     assert page.locator("#game-background").is_disabled() and page.input_value("#game-background") == "dark"
     assert "Ctrl+Alt+F8" in page.inner_text("#game-info")
+    responses["gaming"]["status"] = "blocked"
+    page.wait_for_function("document.querySelector('#game-detail').textContent.includes('sem bordas')")
+    assert "pausada" in page.inner_text("#game-status")
+    responses["gaming"]["status"] = "watching"
+    page.wait_for_function("document.querySelector('#game-status').textContent === 'Tradução ligada'")
     page.click("#game-stop")
     page.wait_for_selector("#game-start")
     page.click('.top a[href="#imagens"]')
