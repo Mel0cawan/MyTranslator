@@ -156,6 +156,9 @@ class Session:
         self.background = background
         self.scene = None
         self.channel = None
+        self.last_rect = None
+        self.probe_at = self.last_frame_at = 0
+        self.blocked = self.fallback = False
         self.output = None
         self.error = None
 
@@ -277,6 +280,43 @@ class Session:
             self.state["status"] = "watching"
             self.stop.wait(.2)
 
+    def capture_source(self, rect, now):
+        """Escolhe a captura da janela em foco e descarta a imagem ao trocar de origem."""
+        moved = rect != self.last_rect
+        self.last_rect = rect
+        if moved:
+            self.fallback = False
+            if self.channel:
+                self.scene = None
+                self.channel.close()
+                self.channel = None
+        if not rect:
+            self.state["addon"] = False
+            return None
+
+        if moved or now >= self.probe_at:
+            self.probe_at = now + .25
+            self.blocked = win.capture_blocked(rect)
+            # O DXGI pode confirmar tela cheia sem o driver sinalizar bloqueio ao Windows.
+            if not self.channel and (self.blocked or not self.fallback) and self.source.get("id", "").startswith("window:"):
+                full = rect if self.area == "full" else win.bounds(self.source, "full")
+                if full and (self.blocked or win.covers_monitor(full)):
+                    self.channel = gaming_addon.connect(self.source, self.area)
+                    if self.channel:
+                        self.last_frame_at = now
+
+        active = self.channel is not None and self.channel.poll(rect)
+        if active:
+            self.last_frame_at = now
+        elif self.channel and not self.blocked and now - self.last_frame_at >= 2:
+            # Não interrompa a captura normal a cada nova tentativa em jogos incompatíveis.
+            self.channel.close()
+            self.channel = None
+            self.fallback = True
+        paused = not active and (self.blocked or self.channel is not None)
+        self.state.update(blocked=paused, addon=active)
+        return None if paused else rect
+
     def run(self):
         reader = threading.Thread(target=self.read, daemon=True)
         try:
@@ -285,32 +325,14 @@ class Session:
                 self.state["status"] = "waiting"
                 shown = None
                 checked, refresh_at = None, 0
-                probe_at, last_rect, blocked = 0, None, False
                 start = time.monotonic() + (2 if "rect" in self.source else 0)
                 while not self.stop.wait(.06) and overlay.pump():
-                    rect = win.bounds(self.source, self.area) if time.monotonic() >= start else None
-                    changed = rect != last_rect
-                    probe = rect and (changed or time.monotonic() >= probe_at)
-                    if probe:
-                        blocked = win.capture_blocked(rect)
-                        probe_at = time.monotonic() + .25
-                    if self.channel and (changed or not blocked):
-                        self.scene = None
-                        self.channel.close()
-                        self.channel = None
-                        changed = True
-                    if probe and blocked and not self.channel:
-                        self.channel = gaming_addon.connect(self.source, self.area)
-                    last_rect = rect
-                    if rect:
-                        active = self.channel is not None and self.channel.poll(rect)
-                        self.state.update(blocked=blocked and not active, addon=active)
-                    else:
-                        self.state["addon"] = False
-                    if not rect or self.state.get("blocked"):
-                        rect = None
-                    if changed or rect != self.scene:
-                        self.scene = rect
+                    now = time.monotonic()
+                    bounds = win.bounds(self.source, self.area) if now >= start else None
+                    previous_channel = self.channel
+                    rect = self.capture_source(bounds, now)
+                    if rect != self.scene or previous_channel is not self.channel:
+                        self.scene = (*rect,) if rect else None
                         self.state.update(count=0, detected=0)
                         overlay.hide()
                         shown = None

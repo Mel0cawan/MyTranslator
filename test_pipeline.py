@@ -1074,6 +1074,7 @@ def test_game_reshade_focus_and_return_to_desktop():
         transitions.append((session.scene, session.channel))
         return len(transitions) < 5
     with patch.object(gaming.win, "Overlay") as factory, \
+            patch.object(gaming.win, "covers_monitor", return_value=False), \
             patch.object(gaming.win, "bounds", side_effect=[rect, rect, None, rect]), \
             patch.object(gaming.win, "capture_blocked", side_effect=[False, True, False]), \
             patch.object(gaming.gaming_addon, "connect", return_value=channel), \
@@ -1083,6 +1084,33 @@ def test_game_reshade_focus_and_return_to_desktop():
         session.run()
     assert transitions[1:] == [(rect, None), (rect, channel), (None, None), (rect, None)]
     channel.close.assert_called_once()
+
+
+def test_game_reshade_fullscreen_without_driver_block_and_stalled_addon():
+    import gaming
+    from threading import Event
+    from unittest.mock import Mock, patch
+    rect = (0, 648, 1920, 1080)
+    full = (0, 0, 1920, 1080)
+    source = {"id": "window:22:7"}
+    session = gaming.Session(source, "pt", "bottom", {}, Event())
+    channel = Mock()
+    channel.poll.side_effect = [False, True, False, False]
+    with patch.object(gaming.win, "capture_blocked", return_value=False), \
+            patch.object(gaming.win, "bounds", return_value=full), \
+            patch.object(gaming.win, "covers_monitor", return_value=True) as covers, \
+            patch.object(gaming.gaming_addon, "connect", return_value=channel) as connect:
+        assert session.capture_source(rect, 0) is None
+        covers.assert_called_once_with(full)
+        assert session.capture_source(rect, 1) == rect and session.state["addon"]
+        assert session.capture_source(rect, 2.5) is None
+        assert session.capture_source(rect, 3) == rect and not session.state["addon"]
+        assert session.capture_source(rect, 90) == rect
+        connect.assert_called_once_with(source, "bottom")
+        channel.close.assert_called_once()
+        session.capture_source(None, 91)
+        channel.poll.side_effect = [True]
+        assert session.capture_source(rect, 92) == rect and session.state["addon"]
 
 
 def test_game_skips_model_loading_when_capture_is_blocked():

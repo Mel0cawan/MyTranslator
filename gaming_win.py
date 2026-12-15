@@ -106,6 +106,16 @@ class DisplayAdapter(c.Structure):
     _fields_ = [("device", w.WCHAR * 32), ("handle", w.UINT), ("luid", w.DWORD * 2), ("source", w.UINT)]
 
 
+def covers_monitor(rect):
+    """Confere a área inteira da janela inclusive quando o OCR usa só a faixa inferior."""
+    monitor = user.MonitorFromRect(c.byref(w.RECT(*rect)), 0)
+    info = MonitorInfo(c.sizeof(MonitorInfo))
+    if not monitor or not user.GetMonitorInfoW(monitor, c.byref(info)):
+        return False
+    m = info.monitor
+    return rect == (m.left, m.top, m.right, m.bottom)
+
+
 def capture_blocked(rect):
     """Verifica a saída real. O tamanho de uma janela sem bordas também pode ser o do monitor."""
     monitor = user.MonitorFromRect(c.byref(w.RECT(*rect)), 0)

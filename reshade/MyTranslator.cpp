@@ -17,7 +17,7 @@ static_assert(sizeof(Header) == 64);
 struct __declspec(uuid("77304aba-cd31-486d-97d5-d36886bcb695")) Channel {
     HANDLE available = nullptr;
     Header *header = nullptr;
-    DWORD next_check = 0;
+    ULONGLONG next_check = 0, retry_capture = 0;
     LONG generation = 0;
     resource texture = {};
     resource_view view = {};
@@ -61,9 +61,9 @@ static void draw(effect_runtime *rt) {
     auto *ch = rt->get_private_data<Channel>();
     if (!ch || !ch->available) return;
     auto *dev = rt->get_device();
-    const DWORD now = GetTickCount();
+    const auto now = GetTickCount64();
     if (!ch->header) {
-        if (ch->next_check && LONG(now - ch->next_check) < 0) return;
+        if (now < ch->next_check) return;
         ch->next_check = now + 400;
         HANDLE file = OpenFileMappingA(FILE_MAP_WRITE, FALSE, ch->name);
         if (!file) return;
@@ -77,7 +77,7 @@ static void draw(effect_runtime *rt) {
         ch->generation = s.generation;
     }
     const DWORD tick = s.heartbeat;
-    if (!tick || LONG(now - tick) > 1500 || GetForegroundWindow() != rt->get_hwnd()) {
+    if (!tick || LONG(DWORD(now) - tick) > 1500 || GetForegroundWindow() != rt->get_hwnd()) {
         ch->disconnect(dev);
         return;
     }
@@ -87,6 +87,9 @@ static void draw(effect_runtime *rt) {
     auto *pixels = reinterpret_cast<unsigned char *>(&s + 1);
     const LONG request = s.request;
     if (request != s.ready) {
+        // A failed GPU readback must not be retried on every rendered frame.
+        if (now < ch->retry_capture) return;
+        ch->retry_capture = now + 250;
         const auto fmt = dev->get_resource_desc(rt->get_current_back_buffer()).texture.format;
         if (fmt != format::r8g8b8a8_unorm && fmt != format::b8g8r8a8_unorm &&
             fmt != format::b8g8r8x8_unorm && fmt != format::r8g8b8x8_unorm &&
@@ -94,6 +97,7 @@ static void draw(effect_runtime *rt) {
         const unsigned row = s.bottom ? height * 3 / 5 : 0;
         try { ch->scratch.resize(width * height * 4); } catch (...) { return; }
         if (!rt->capture_screenshot(ch->scratch.data()) || s.generation != ch->generation) return;
+        ch->retry_capture = 0;
         memcpy(pixels, ch->scratch.data() + row * width * 4, (height - row) * width * 4);
         s.width = width; s.height = height - row;
         s.bgr = fmt == format::b8g8r8a8_unorm || fmt == format::b8g8r8x8_unorm || fmt == format::b8g8r8a8_unorm_srgb;
