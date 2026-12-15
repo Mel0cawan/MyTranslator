@@ -51,6 +51,12 @@ def check_ui(browser):
     for job, target in [(2, "#upload-2:focus"), (1, "#viewer"), (0, "#page-work"), (4, "#page-play")]:
         page.click(f"#job-{job}")
         page.wait_for_selector(target)
+        if job == 4:
+            for voice, timing in [("dubbed", "dubbed"), ("original", "translated"), ("dubbed", "dubbed")]:
+                page.locator(f'#audio input[value="{voice}"]').check()
+                track = page.locator("#video track").first
+                assert track.get_attribute("src") == f"/api/videos/4/{timing}.vtt"
+                assert page.locator("#save-subtitle").get_attribute("href") == f"/api/videos/4/{timing}.srt?download=true"
         page.click(".brand")
     page.click("#theme")
     page.reload(wait_until="networkidle")

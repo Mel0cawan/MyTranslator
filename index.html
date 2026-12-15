@@ -710,7 +710,7 @@ function play(v) {
   playing = v.id;
   const base = `/api/videos/${v.id}/`, from = languageName(v.source), to = languages[v.target];
   $("#video").replaceChildren(
-    el("track", { kind: "subtitles", src: base + "translated.vtt", srclang: v.target, label: to }),
+    el("track", { kind: "subtitles", src: base + "dubbed.vtt", srclang: v.target, label: to }),
     el("track", { kind: "subtitles", src: base + "original.vtt", srclang: v.source, label: from }));
   const video = $("#video"), position = "position-" + v.id;
   video.src = base + "dubbed.mp4";
@@ -720,6 +720,9 @@ function play(v) {
   choices($("#audio"), [["dubbed", to], ["original", `${from} (original)`]], "dubbed", file => {
     // troca o arquivo e continua do mesmo ponto
     const video = $("#video"), { currentTime, paused, playbackRate } = video;
+    const timing = file === "dubbed" ? "dubbed" : "translated";
+    video.querySelector("track").src = base + timing + ".vtt";
+    $("#save-subtitle").href = base + timing + ".srt?download=true";
     video.src = `${base}${file}.mp4`;
     Object.assign(video, { currentTime, playbackRate });
     if (!paused) video.play();
@@ -728,7 +731,7 @@ function play(v) {
   // o navegador liga legendas por conta própria ao carregar; aqui vale a escolha da tela
   $("#video").onloadedmetadata = () => showSubtitle(chosen("subtitle"));
   $("#save-video").href = base + "dubbed.mp4?download=true";
-  $("#save-subtitle").href = base + "translated.srt?download=true";
+  $("#save-subtitle").href = base + "dubbed.srt?download=true";
 }
 
 function showSubtitle(which) {

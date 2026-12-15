@@ -35,7 +35,7 @@ VIDEOS = ROOT / "videos"
 # a tela é a de quando o programa abriu: tela nova com servidor antigo pede coisas que ele não sabe fazer
 PAGE = (ROOT / "index.html").read_bytes()
 VERSION = hashlib.sha1(b"".join(p.read_bytes() for p in sorted(ROOT.glob("*.py"))) + PAGE).hexdigest()[:12]
-FILES = re.compile(r"original\.mp4|dubbed\.mp4|(original|translated)\.vtt|translated\.srt|pages\.json"
+FILES = re.compile(r"original\.mp4|dubbed\.mp4|original\.vtt|(translated|dubbed)\.(vtt|srt)|pages\.json"
                    r"|(original|translated)-\d{1,5}\.png|translated\.(cbz|pdf|epub|docx|txt)")
 RUN = {"video": process, "image": translate_images, "document": translate_document}  # o tipo de cada tarefa da fila
 
@@ -335,6 +335,9 @@ def delete(video_id: str):
 def get_file(video_id: str, file: str, download: bool = False):
     job = find(video_id)
     path = VIDEOS / video_id / file
+    if file in ("dubbed.vtt", "dubbed.srt") and not path.exists():
+        # Vídeos antigos têm apenas a tradução nos tempos originais.
+        path = path.with_name("translated" + path.suffix)
     if not FILES.fullmatch(file) or not path.exists():
         raise HTTPException(404)
     page = re.fullmatch(r"translated-(\d+)\.png", file) if job.get("pages", 1) > 1 else None

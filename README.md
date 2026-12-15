@@ -22,6 +22,12 @@ Ao reabrir o programa, a fila retoma as tarefas pendentes. Durante a tradução 
 
 Se uma tarefa não puder ser carregada, a tela inicial mostra as pastas afetadas. As demais tarefas continuam disponíveis. O programa preserva as pastas sem `job.json` ou com dados inválidos em `videos/`, inclusive envios interrompidos. Confira o conteúdo antes de remover sobras manualmente.
 
+## Dublagem e sincronização
+
+- O programa aproveita até 140 ms de folga antes e depois de cada fala para evitar acelerações desnecessárias. Quando há espaço, reserva 65 ms entre frases. Se o trecho ainda não couber, a voz pode acelerar até 1,35×. Em passagens muito densas, a fala pode terminar depois da imagem para preservar as últimas palavras.
+- O volume da voz é equilibrado por frase, com transições curtas nas pontas. O áudio original fica baixo durante a narração e volta ao volume normal nas pausas mais longas.
+- Em vídeos novos, a legenda traduzida acompanha a voz selecionada. **Baixar legenda (SRT)** usa os tempos da dublagem ou do áudio original, conforme essa escolha. O MP4 dublado inclui a legenda sincronizada com a narração. Vídeos já concluídos mantêm a legenda existente.
+
 ## Traduzir ao vivo
 
 Para aulas que não dá para baixar, como os cursos da Udemy, assista no próprio site e deixe o MyTranslator legendar o som:

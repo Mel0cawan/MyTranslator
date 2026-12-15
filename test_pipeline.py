@@ -26,6 +26,70 @@ def test_schedule_never_overlaps_and_recovers():
     assert plan[2] == (20, 1.0)
 
 
+def test_schedule_borrows_only_available_silence_and_keeps_a_breath():
+    starts, durations = [0.5, 2, 4], [1.7, 0.7, 1]
+    plan = schedule(starts, durations, 5)
+    assert all(abs(speed - 1) < 1e-8 for _, speed in plan)
+    assert all(abs(at - start) <= pipeline.SYNC_MARGIN + 1e-8 for (at, _), start in zip(plan, starts))
+    assert plan[1][0] - (plan[0][0] + durations[0]) >= pipeline.BREATH - 1e-8
+    assert plan[2] == (4, 1.0)
+    # Sem folga, duas falas seguidas não devem atrasar a terceira para abrir uma pausa.
+    tight = schedule([0, 1, 2], [MAX_SPEED] * 3, 3)
+    assert tight == [(0, MAX_SPEED), (1, MAX_SPEED), (2, MAX_SPEED)]
+
+
+def test_voice_gain_is_bounded_and_fades_only_the_edges():
+    import numpy as np
+    def adjusted(level):
+        pcm = np.full(pipeline.RATE, level, dtype="<i2")
+        result = np.frombuffer(pipeline.balance_voice(pcm.tobytes()), dtype="<i2")
+        assert len(result) == len(pcm) and result[0] == result[-1] == 0
+        return int(result[len(result) // 2])
+    assert adjusted(0) == 0
+    assert 1000 < adjusted(1000) <= 1585
+    assert 6300 < adjusted(10000) < 10000
+    assert adjusted(-32768) >= -30000
+
+
+def test_voice_timing_uses_recorded_samples_and_leaves_intro_audible():
+    import wave
+    import numpy as np
+    from unittest.mock import patch
+    rate = pipeline.RATE
+    lines = [{"start": 1, "end": 1.9, "translation": "Primeira"},
+             {"start": 2, "end": 2.9, "translation": "Segunda"}]
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        (folder / "0.pcm").write_bytes(b"\x00\x10" * (rate * 2))
+        (folder / "1.pcm").write_bytes(b"\x00\x10" * (rate // 2))
+        # A saída do ajuste ultrapassa o instante previsto para a segunda frase.
+        with patch.object(pipeline, "ffmpeg", return_value=b"\x00\x10" * (rate * 2)):
+            timed = pipeline.build_voice_track(lines, folder, 4, folder)
+        assert timed[0]["end"] == timed[1]["start"] > 2
+        assert lines[1]["start"] == 2
+        with wave.open(str(folder / "voice.wav")) as voice:
+            assert timed[-1]["end"] == voice.getnframes() / rate
+        with wave.open(str(folder / "volume.wav")) as background:
+            level = np.frombuffer(background.readframes(5000), "<i2") / 32767
+            assert level[0] > 0.99 and level[1000] < 0.06 and level[4500] > 0.99
+
+
+def test_legacy_video_uses_existing_subtitles_when_dubbed_track_is_missing():
+    from unittest.mock import patch
+    import app
+    with tempfile.TemporaryDirectory() as tmp, patch.multiple(
+        app, VIDEOS=Path(tmp), jobs={"v": {"name": "Teste", "target": "pt"}}
+    ):
+        folder = Path(tmp) / "v"
+        folder.mkdir()
+        for suffix in ("srt", "vtt"):
+            original, dubbed = folder / f"translated.{suffix}", folder / f"dubbed.{suffix}"
+            original.touch()
+            assert app.get_file("v", dubbed.name).path == original
+            dubbed.touch()
+            assert app.get_file("v", dubbed.name).path == dubbed
+
+
 def test_subtitles_are_short_ordered_and_escaped():
     text = "se a < b então " * 20
     cues = list(subtitle_cues([{"start": 1, "end": 21, "t": text.strip()}], "t", "pt"))
@@ -61,7 +125,7 @@ def test_shorten_rewrites_only_lines_that_do_not_fit():
     assert changed == [1] and len(asked) == 3
     assert [s["translation"] for s in sentences[1:]] == [
         "frase longa para o tempo", "outra frase bem longa aqui", "mais uma"]
-    assert "Rewrite with about 4 words." in asked[0]  # 6 palavras * (2 s livres * 1.1 / 3 s de fala)
+    assert "Rewrite with about 5 words." in asked[0]  # usa também 140 ms da pausa anterior
 
 
 def test_restore_preserves_files_and_resumes_only_valid_pending_jobs():

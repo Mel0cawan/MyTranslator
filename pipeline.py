@@ -37,6 +37,8 @@ SOURCES = {"en": "English", "es": "Spanish", "pt": "Portuguese", "fr": "French",
 RATE = 24000  # taxa de amostragem das vozes do Edge
 MAX_SPEED = 1.35  # acima disso a fala acelerada fica difícil de acompanhar
 FIT_SPEED = 1.1  # acima disso a tradução é reescrita mais curta, em vez de só acelerar a voz
+SYNC_MARGIN = 0.14  # segundos de folga que se pode aproveitar de cada lado da fala
+BREATH = 0.065  # separação entre falas quando houver espaço
 BACKGROUND = 0.05  # volume do áudio original enquanto a voz dublada fala
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -550,9 +552,13 @@ async def speak(texts, voice, folder, progress):
                     try:
                         mp3 = b"".join([c["data"] async for c in edge_tts.Communicate(text, voice).stream()
                                         if c["type"] == "audio"])
-                        trim = "silenceremove=1:0:-50dB,areverse,silenceremove=1:0:-50dB,areverse"
+                        # Preserva as consoantes fracas das pontas e as pausas dentro da frase.
+                        edge = "silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.012"
+                        trim = f"{edge},areverse,{edge},areverse"
                         pcm = await asyncio.to_thread(ffmpeg, "-i", "-", "-af", trim, "-f", "s16le",
                                                       "-ac", 1, "-ar", RATE, "-", stdin=mp3)
+                        if not pcm:
+                            raise OSError("A síntese não produziu voz")
                         break
                     except (edge_tts.exceptions.EdgeTTSException, aiohttp.ClientError, OSError) as e:
                         if attempt == 3:
@@ -578,42 +584,84 @@ def clip_seconds(clips, count):
 
 
 def schedule(starts, durations, total):
-    """Decide quando cada fala começa e quanto acelerar para caber antes da próxima.
+    """Usa pequenas folgas vizinhas antes de acelerar. Atrasos não deslocam o restante do vídeo."""
+    # De trás para frente: só adia uma entrada se a fala seguinte couber sem ser acelerada.
+    limits = [total] * len(starts)
+    for i in range(len(starts) - 2, -1, -1):
+        j = i + 1
+        slack = limits[j] - starts[j] - durations[j] - BREATH
+        limits[i] = starts[j] + min(SYNC_MARGIN, max(0, slack))
 
-    Se nem na velocidade máxima couber, a próxima fala atrasa e recupera o tempo nas pausas.
-    """
     plan, free_at = [], 0.0
     for i, (start, duration) in enumerate(zip(starts, durations)):
-        at = max(start, free_at)
-        limit = starts[i + 1] if i + 1 < len(starts) else total
-        speed = min(max(duration / max(limit - at, 0.1), 1.0), MAX_SPEED)
+        limit = limits[i]
+        if i + 1 < len(starts) and duration and durations[i + 1]:
+            # Em trechos já saturados, não acumula uma pausa artificial a cada frase.
+            room = limit - max(free_at, start - SYNC_MARGIN) - duration / MAX_SPEED
+            limit -= min(BREATH, max(0, room))
+        advance = min(SYNC_MARGIN, max(0, start + duration - limit))
+        at = max(start - advance, free_at)
+        speed = min(max(duration / max(limit - at, 0.001), 1.0), MAX_SPEED)
         free_at = at + duration / speed
+        if duration and i + 1 < len(starts):
+            free_at += min(BREATH, max(0, limits[i] - free_at))
         plan.append((at, speed))
     return plan
+
+
+def balance_voice(pcm):
+    """Ajusta o ganho por frase sem comprimir a dinâmica de cada sílaba."""
+    samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+    if not samples.size:
+        return pcm
+    block = RATE // 50  # mede a energia em janelas de 20 ms
+    frames = samples[:samples.size // block * block].reshape(-1, block)
+    energy = np.mean(frames * frames, axis=1)
+    active = energy[energy > (32768 * 0.006) ** 2]
+    if active.size:
+        # Busca -20 dBFS nas janelas com voz, com correção de até 4 dB e margem para picos.
+        gain = np.clip(3276.8 / np.sqrt(active.mean()), 10 ** (-4 / 20), 10 ** (4 / 20))
+        samples *= min(gain, 30000 / np.abs(samples).max())
+    edge = min(round(0.003 * RATE), samples.size // 2)
+    if edge:
+        ramp = np.linspace(0, 1, edge, dtype=np.float32)
+        samples[:edge] *= ramp
+        samples[-edge:] *= ramp[::-1]
+    return np.rint(samples).astype("<i2").tobytes()
 
 
 def build_voice_track(sentences, clips, total, folder):
     """Grava voice.wav (a dublagem inteira) e volume.wav (curva de volume do áudio original)."""
     plan = schedule([s["start"] for s in sentences], clip_seconds(clips, len(sentences)), total)
-    volume, quiet_until = np.ones(int((total + 1) * 1000), np.float32), 0.0
+    volume = np.ones(int((total + 1) * 1000), np.float32)
+    quiet_until, timed = None, []
     with wave.open(str(folder / "voice.wav"), "wb") as out:
         out.setnchannels(1), out.setsampwidth(2), out.setframerate(RATE)
         for i, (s, (at, speed)) in enumerate(zip(sentences, plan)):
             pcm = (clips / f"{i}.pcm").read_bytes()
-            if pcm and speed > 1.01:
-                pcm = ffmpeg("-f", "s16le", "-ac", 1, "-ar", RATE, "-i", "-", "-af", f"atempo={speed:.3f}",
-                             "-f", "s16le", "-", stdin=pcm)
-            out.writeframes(b"\0\0" * (int(at * RATE) - out.tell()))
-            out.writeframes(pcm)
+            if pcm and speed > 1.001:
+                adjusted = ffmpeg("-f", "s16le", "-ac", 1, "-ar", RATE, "-i", "-", "-af", f"atempo={speed:.5f}",
+                                  "-f", "s16le", "-", stdin=pcm)
+                pcm = adjusted or pcm
+            # O atempo trabalha em blocos. A duração que vale é a da gravação, não a estimativa.
+            out.writeframesraw(b"\0\0" * max(0, round(at * RATE) - out.tell()))
+            start = out.tell() / RATE
+            out.writeframesraw(balance_voice(pcm))
+            end = out.tell() / RATE
+            if not pcm:
+                continue
+            timed.append({**s, "start": start, "end": end})
             # pausas curtas continuam baixas, para o volume não ficar subindo e descendo
-            begin = s["start"] - 0.1 if s["start"] - quiet_until > 1.5 else quiet_until
-            quiet_until = max(quiet_until, s["end"], out.tell() / RATE) + 0.1
+            begin = min(start, s["start"]) - 0.1
+            if quiet_until is not None and begin - quiet_until < 0.6:
+                begin = quiet_until
+            quiet_until = max(quiet_until or 0, s["end"], end) + 0.1
             volume[max(0, int(begin * 1000)):int(quiet_until * 1000)] = BACKGROUND
-    volume = np.convolve(volume, np.ones(100, np.float32) / 100, "same")
+    volume = np.convolve(np.pad(volume, (50, 49), mode="edge"), np.ones(100, np.float32) / 100, "valid")
     with wave.open(str(folder / "volume.wav"), "wb") as out:
         out.setnchannels(1), out.setsampwidth(2), out.setframerate(1000)
         out.writeframes((volume * 32767).astype("<i2").tobytes())
-    return plan
+    return timed
 
 
 # ---------- legendas e vídeo final ----------
@@ -649,11 +697,11 @@ def mux(folder, target):
              "[2:a]aresample=48000,pan=stereo|c0=c0|c1=c0,aformat=sample_fmts=fltp[volume];"
              "[original][volume]amultiply[background];"
              "[1:a]aresample=48000,pan=stereo|c0=c0|c1=c0,aformat=sample_fmts=fltp[voice];"
-             "[background][voice]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:level=0[out]")
+             "[background][voice]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95:level=0:latency=1[out]")
     code = LANGUAGES[target][2]
     tmp = folder / "tmp.mp4"
     ffmpeg("-i", folder / "original.mp4", "-i", folder / "voice.wav", "-i", folder / "volume.wav",
-           "-i", folder / "translated.srt", "-filter_complex", graph,
+           "-i", folder / "dubbed.srt", "-filter_complex", graph,
            "-map", "0:v", "-map", "[out]", "-map", "3:s", "-c:v", "copy", "-c:a", "aac", "-b:a", "160k",
            "-c:s", "mov_text", "-metadata:s:a:0", f"language={code}", "-metadata:s:s:0", f"language={code}",
            "-movflags", "+faststart", tmp)
@@ -718,7 +766,10 @@ def process(folder, job, report):
     write_subtitles(sentences, "translation", job["target"], folder / "translated.vtt")
 
     report("assemble", 0.7)
-    build_voice_track(sentences, clips, duration, folder)
+    timed = build_voice_track(sentences, clips, duration, folder)
+    if not timed:
+        raise UserError("A síntese não produziu nenhuma fala para a dublagem.")
+    write_subtitles(timed, "translation", job["target"], folder / "dubbed.vtt")
     report("assemble", 0.85)
     mux(folder, job["target"])
     shutil.rmtree(clips)
