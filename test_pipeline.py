@@ -899,6 +899,112 @@ def test_pages_sent_together_are_split_by_size():
                 app.todo.get()
 
 
+def game_ocr(*rows):
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        boxes=[[(x, y), (r, y), (r, b), (x, b)] for x, y, r, b, _ in rows],
+        txts=[row[-1] for row in rows], scores=[.98] * len(rows))
+
+
+def test_game_groups_dialogue_without_joining_buttons():
+    import gaming
+    found = game_ocr((284, 70, 502, 114, "the station?"), (127, 67, 298, 116, "Where is"),
+                     (15, 150, 130, 180, "New game"), (15, 192, 130, 222, "Continue"),
+                     (310, 160, 518, 190, "We have to go back"),
+                     (310, 197, 510, 227, "before sunrise."), (600, 190, 640, 208, "123"))
+    lines = gaming.blocks(found, (700, 340))
+    assert [line["text"] for line in lines] == ["Where is the station?", "New game",
+                                                 "We have to go back before sunrise.", "Continue"]
+    assert lines[0]["box"] == (127, 67, 502, 116)
+    layer = gaming.paint((700, 340), [(lines[0], "Onde fica a estação?")], "pt")
+    assert layer.getbbox() == (124, 65, 505, 118)
+    assert layer.getpixel((0, 0))[3] == 0
+
+
+def test_game_drops_old_subtitles_and_reuses_unchanged_frames():
+    import gaming
+    from unittest.mock import patch
+    from PIL import Image, ImageDraw
+    from threading import Event
+    frame = Image.new("RGB", (400, 150))
+    ImageDraw.Draw(frame).rectangle((32, 22, 80, 42), fill="white")
+    blank = Image.new("RGB", frame.size)
+    assert gaming.unchanged(gaming.signature(frame), gaming.signature(frame.copy()))
+    assert not gaming.unchanged(gaming.signature(frame), gaming.signature(blank))
+    assert not gaming.still_visible(frame, blank)
+    for stale in (False, True):
+        state, stop = {}, Event()
+        session = gaming.Session({}, "pt", "full", state, stop)
+        session.scene = (0, 0, *frame.size)
+        seen = []
+
+        def capture(rect):
+            seen.append(rect)
+            if len(seen) == 3:
+                stop.set()
+            return (blank if stale and len(seen) == 2 else frame).crop(rect)
+
+        with patch.object(gaming.win, "capture", capture), patch.object(gaming.win, "bounds", return_value=session.scene), \
+                patch.object(gaming, "translate_line", return_value="Vamos!") as translate:
+            session.scan(lambda *a, **kw: game_ocr((10, 10, 130, 60, "Let's go!")))
+        assert translate.call_count == 1
+        assert bool(session.output[1]) != stale
+
+
+def test_game_context_and_window_focus():
+    from unittest.mock import patch
+    from threading import Event
+    from PIL import Image
+    import gaming
+    import gaming_win as win
+    source = {"id": "window:42:7"}
+    with patch.object(win, "owner", return_value=7), patch.object(win.user, "GetForegroundWindow", return_value=100):
+        assert win.bounds(source, "full") is None
+    state, stop = {}, Event()
+    session = gaming.Session(source, "pt", "bottom", state, stop)
+    session.scene = (50, 200, 550, 400)
+    history = []
+
+    def translate(text, previous, target, kind):
+        assert target == "pt" and kind == "game"
+        history.append(previous)
+        return "Tradução"
+
+    def capture(rect):
+        if len(history) == 3:
+            stop.set()
+        return Image.new("RGB", (rect[2] - rect[0], rect[3] - rect[1]), "gray")
+
+    with patch.object(win, "capture", capture), patch.object(win, "bounds", return_value=session.scene), \
+            patch.object(gaming, "translate_line", translate):
+        session.scan(lambda *a, **kw: game_ocr((10, 10, 300, 40, "The door is locked."),
+                                              (10, 80, 300, 110, "Can you open it?"),
+                                              (10, 140, 100, 170, "Options")))
+    assert history == [[], [{"text": "The door is locked.", "translation": "Tradução"}], []]
+
+
+def test_game_rejects_stale_sources_and_releases_gpu_on_error():
+    import app
+    from fastapi import HTTPException
+    from threading import Lock
+    from unittest.mock import Mock, patch
+    options = app.GamingOptions(source="window:42:7", target="pt")
+    with patch.multiple(app, gpu=Lock(), game={"on": True}), patch.object(app.gaming.win, "sources", return_value=[]) as sources:
+        for expected in (422, 409):
+            try:
+                app.gaming_start(options)
+                raise AssertionError("aceitou uma fonte ausente ou GPU ocupada")
+            except HTTPException as error:
+                assert error.status_code == expected
+            if expected == 422:
+                assert app.gpu.acquire(False)
+                sources.return_value = [{"id": options.source}]
+        session = Mock()
+        session.run.side_effect = app.UserError("janela fechada")
+        app.run_game(session)
+        assert not app.gpu.locked() and not app.game["on"] and app.game["error"] == "janela fechada"
+
+
 if __name__ == "__main__":
     for name, test in list(globals().items()):
         if name.startswith("test_"):

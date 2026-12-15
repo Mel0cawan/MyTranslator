@@ -4,6 +4,7 @@ Traduz aulas, quadrinhos e livros para outro idioma. Use a barra superior para a
 
 - **Traduzir vídeos**: arquivos e links viram vídeos com legenda e voz dublada.
 - **Traduzir ao vivo**: legenda na hora o som de um programa, para aulas que não dá para baixar.
+- **Gaming** traduz os textos visíveis de uma janela ou monitor e mostra a tradução sobre o jogo.
 - **Traduzir imagens**: tirinhas, quadrinhos e mangá com a tradução escrita dentro dos balões.
 - **Traduzir documentos**: livros e textos em PDF, EPUB, Word ou .txt, devolvidos no mesmo formato.
 
@@ -41,6 +42,20 @@ Para aulas que não dá para baixar, como os cursos da Udemy, assista no própri
 - Escolher um programa deixa de fora o som dos outros, como música ou chamadas. Isso precisa do Windows 11.
 - Se a legenda parar ao trocar de fone ou alto-falante, ligue de novo.
 - A legenda ao vivo e a tradução de vídeos dividem a placa de vídeo. Com a legenda ligada, os vídeos esperam na fila. Com um vídeo sendo traduzido, a legenda espera ele terminar.
+
+## Modo Gaming
+
+1. Abra o jogo e o Ollama. Use o jogo em janela ou tela cheia sem bordas.
+2. Em **Gaming**, selecione a janela do jogo ou um monitor. Se o jogo foi aberto depois, use **Atualizar janelas**.
+3. Para menus, escolha **Toda a área selecionada**. Para jogos com legendas na parte de baixo, **Diálogos nos 40% inferiores** reduz a área processada e evita ler o restante da interface.
+4. Escolha o idioma, clique em **Ligar tradução** e volte ao jogo. O primeiro carregamento do modelo pode levar alguns segundos. A tradução aparece em caixas escuras sobre os textos, sem interceptar cliques.
+5. Para encerrar, use **Ctrl+Alt+F8** quando o atalho estiver indicado na tela ou **Desligar tradução**. Fechar apenas a interface do navegador não encerra o servidor. A sobreposição some ao desligar, mas a fila pode esperar a operação atual do modelo terminar.
+
+O modo janela lê a área visível do jogo em primeiro plano. A sobreposição acompanha a janela e some ao minimizar ou trocar de aplicativo. No modo monitor, a captura continua ao mudar de aplicativo. Outros conteúdos visíveis na região selecionada, inclusive notificações sobre o jogo, podem ser lidos. As imagens ficam na memória do processo. O RapidOCR reconhece o texto e o Ollama local recebe os trechos para tradução. O programa não cria gravações nem adiciona as falas à biblioteca.
+
+O tradutor agrupa linhas próximas, usa até três falas anteriores como contexto e reaproveita textos que continuam na tela. A velocidade depende do hardware, do jogo e da quantidade de texto. Falas muito rápidas podem desaparecer antes da tradução. Letras estilizadas, interfaces em movimento ou texto muito pequeno podem confundir o OCR. A tradução de tela compartilha a GPU com a fila e a legenda ao vivo.
+
+O recurso usa a área de trabalho do Windows e uma janela transparente externa. Requer Windows 10 atualizado ou Windows 11. Em tela cheia exclusiva, em conteúdo com captura restrita ou quando outro programa impede sobreposições, a imagem pode ficar preta ou a tradução pode não aparecer.
 
 ## Traduzir imagens
 

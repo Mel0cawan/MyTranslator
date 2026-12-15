@@ -1,0 +1,238 @@
+"""Modo Gaming. Uma thread atende o Windows enquanto outra reconhece e traduz o quadro atual."""
+import threading
+import time
+from collections import deque
+
+import cv2
+import numpy as np
+from PIL import Image, ImageDraw
+
+import gaming_win as win
+from images import CJK, FONT, FONTS, SIGN, fit, same_text
+from pipeline import (IMAGE_TRANSLATOR, TRANSLATOR, IncompleteTranslation, UserError, has_model,
+                      ollama, release_model, translate_line, translation_session)
+
+
+def screen_detector():
+    # A configuração de quadrinhos ampliaria uma faixa de legenda até 736 px de altura.
+    from rapidocr import RapidOCR
+    return RapidOCR(params={"Global.log_level": "warning", "Global.text_score": .65,
+                            "Det.limit_type": "max", "Det.limit_side_len": 1536,
+                            "EngineConfig.onnxruntime.intra_op_num_threads": 3,
+                            "EngineConfig.onnxruntime.inter_op_num_threads": 1})
+
+
+def blocks(found, size):
+    """Une linhas de diálogo alinhadas, sem juntar botões ou colunas vizinhas."""
+    if found.boxes is None:
+        return []
+    lines = []
+    for quad, raw, score in zip(found.boxes, found.txts, found.scores):
+        text = " ".join(raw.split())
+        if score < 0.7 or not any(c.isalpha() for c in text):
+            continue
+        points = np.asarray(quad)
+        x, y = np.maximum(0, np.floor(points.min(axis=0))).astype(int).tolist()
+        r, b = np.minimum(size, np.ceil(points.max(axis=0))).astype(int).tolist()
+        if r > x and b > y:
+            lines.append((x, y, r, b, text))
+    # O detector pode cortar uma frase no espaço entre palavras, em caixas até sobrepostas.
+    rows = []
+    for x, y, r, b, text in sorted(lines):
+        for i in reversed(range(len(rows))):
+            left, top, right, bottom, first = rows[i]
+            small, big = sorted((bottom - top, b - y))
+            if (big <= 1.5 * small and min(b, bottom) - max(y, top) >= .65 * big
+                    and -.6 * small <= x - right <= .45 * small and r > right):
+                space = "" if CJK.search(text + first) else " "
+                rows[i] = (left, min(top, y), r, max(bottom, b), first + space + text)
+                break
+        else:
+            rows.append((x, y, r, b, text))
+    result = []
+    for x, y, r, b, text in sorted(rows, key=lambda line: (line[1], line[0])):
+        h = b - y
+        for block in reversed(result):
+            left, top, right, bottom = block["box"]
+            gap = y - bottom
+            aligned = min(abs(x - left), abs((x + r - left - right) / 2)) <= h
+            related = len(block["text"]) >= (8 if CJK.search(block["text"]) else 18)
+            if (aligned and related and not block["text"].endswith((".", "!", "?", "。", "！", "？"))
+                    and -.2 * h <= gap <= .65 * h and .7 <= h / block["line"] <= 1.4
+                    and min(right, r) - max(left, x) >= .5 * min(r - x, right - left)):
+                block["box"] = (min(left, x), top, max(right, r), b)
+                block["text"] += ("" if CJK.search(text) else " ") + text
+                break
+        else:
+            result.append({"text": text, "box": (x, y, r, b), "line": h})
+    return result
+
+
+def paint(size, labels, target):
+    """Cobre só os retângulos reconhecidos. Usa a fonte indicada para o idioma de destino."""
+    page = Image.new("RGBA", size)
+    path = FONTS / FONT.get(target, SIGN)
+    for block, translation in labels:
+        x, y, r, b = block["box"]
+        w, h = r - x, b - y
+        font, (lines,), step = fit(translation, [((0, 0), w, h)], path, block["line"] * .9, target in FONT)
+        text = "\n".join(lines)
+        spacing = max(1, round(step - font.size))
+        opts = dict(font=font, spacing=spacing, align="center")
+        left, top, right, bottom = ImageDraw.Draw(page).multiline_textbbox((0, 0), text, **opts)
+        ink = Image.new("RGBA", (max(1, right - left), max(1, bottom - top)))
+        ImageDraw.Draw(ink).multiline_text((-left, -top), text, fill="white", **opts)
+        ink.thumbnail((w, h), Image.Resampling.LANCZOS)
+        ImageDraw.Draw(page).rounded_rectangle((x - 3, y - 2, r + 2, b + 1), 4, fill=(10, 16, 24, 245))
+        page.alpha_composite(ink, (x + (w - ink.width) // 2, y + (h - ink.height) // 2))
+    return page
+
+
+def signature(frame):
+    """Amostra em tons de cinza para dispensar OCR em telas estáticas."""
+    return np.asarray(frame.convert("L").resize((max(1, frame.width // 4), max(1, frame.height // 4))))
+
+
+def unchanged(a, b):
+    return a is not None and a.shape == b.shape and np.count_nonzero(cv2.absdiff(a, b) > 18) < 8
+
+
+def still_visible(frame, current):
+    """Confere as bordas das letras, mesmo se o cenário mudou atrás da legenda."""
+    def edges(image):
+        crop = np.asarray(image.convert("L"))
+        return cv2.Canny(crop, 65, 150)
+
+    a, b = edges(frame), edges(current)
+    if np.array_equal(a, b):
+        return True
+    if not cv2.countNonZero(a):
+        return False
+    matched = cv2.bitwise_and(a, cv2.dilate(b, np.ones((3, 3), np.uint8)))
+    return cv2.countNonZero(matched) >= .68 * max(1, cv2.countNonZero(a))
+
+
+class Session:
+    def __init__(self, source, target, area, state, stop):
+        self.source, self.target, self.area = source, target, area
+        self.state, self.stop = state, stop
+        self.scene = None
+        self.output = None
+        self.error = None
+
+    def read(self):
+        try:
+            with win.physical_pixels(), translation_session():
+                release_model(IMAGE_TRANSLATOR)
+                if not has_model(TRANSLATOR):
+                    raise UserError(f"Abra o Ollama e confira se o modelo {TRANSLATOR} está instalado.")
+                if not self.stop.is_set():
+                    ollama("generate", model=TRANSLATOR, options={"num_ctx": 4096}, keep_alive="45s", timeout=90)
+                if not self.stop.is_set():
+                    self.scan(screen_detector())
+        except Exception as exc:
+            self.error = exc
+        finally:
+            self.stop.set()
+
+    def scan(self, detector):
+        history = deque(maxlen=3)
+        visible, previous, last_scene = {}, None, None
+        while not self.stop.is_set():
+            scene = self.scene
+            if scene is not last_scene:
+                previous, visible, last_scene = None, {}, scene
+            if not scene:
+                self.state.update(status="waiting", count=0)
+                self.stop.wait(.15)
+                continue
+            if win.bounds(self.source, self.area) != scene:
+                self.stop.wait(.06)
+                continue
+            frame = win.capture(scene)
+            if self.scene is not scene or self.stop.is_set():
+                continue
+            sample = signature(frame)
+            if unchanged(previous, sample):
+                self.stop.wait(.25)
+                continue
+            previous = sample
+            if sample.max() < 6:
+                self.output = (scene, [])
+                self.state.update(status="black", count=0, detected=0)
+                self.stop.wait(.25)
+                continue
+            self.state["status"] = "reading"
+            detected = blocks(detector(np.asarray(frame)[:, :, ::-1], use_cls=False), frame.size)
+            if self.scene is not scene or self.stop.is_set():
+                continue
+            visible = {item["text"]: visible[item["text"]] for item in detected if item["text"] in visible}
+
+            def publish():
+                labels = [(item, visible[item["text"]]) for item in detected
+                          if item["text"] in visible and not same_text(item["text"], visible[item["text"]])]
+                self.output = (scene, labels)
+                self.state.update(count=len(labels), detected=len(detected))
+
+            publish()
+            for item in detected:
+                text = item["text"]
+                if text in visible:
+                    continue
+                if self.scene is not scene or self.stop.is_set():
+                    break
+                self.state["status"] = "translating"
+                dialogue = len(text) >= 18 or text.endswith((".", "?", "!", "。", "？", "！"))
+                try:
+                    translated = translate_line(text, list(history) if dialogue else [], self.target, "game")
+                except IncompleteTranslation:
+                    translated = text
+                if self.scene is not scene or self.stop.is_set():
+                    break
+                if win.bounds(self.source, self.area) != scene:
+                    break
+                # Confere apenas o trecho, sem copiar o monitor inteiro a cada frase.
+                left, top, right, bottom = item["box"]
+                x, y = scene[:2]
+                current = win.capture((x + left, y + top, x + right, y + bottom))
+                if not still_visible(frame.crop(item["box"]), current):
+                    self.output = (scene, [])
+                    previous = None
+                    break
+                visible[text] = translated
+                if dialogue and translated != text:
+                    history.append({"text": text, "translation": translated})
+                publish()
+            self.state["status"] = "watching"
+            self.stop.wait(.2)
+
+    def run(self):
+        reader = threading.Thread(target=self.read, daemon=True)
+        try:
+            with win.physical_pixels(), win.Overlay() as overlay:
+                self.state["hotkey"] = overlay.hotkey
+                reader.start()
+                shown = None
+                start = time.monotonic() + (2 if "rect" in self.source else 0)
+                while not self.stop.wait(.06) and overlay.pump():
+                    rect = win.bounds(self.source, self.area) if time.monotonic() >= start else None
+                    if rect != self.scene:
+                        self.scene = rect
+                        self.state.update(count=0, detected=0)
+                        overlay.hide()
+                        shown = None
+                    output = self.output
+                    if rect and output and output[0] is self.scene and shown != output:
+                        if output[1]:
+                            x, y, r, b = rect
+                            overlay.show((x, y), paint((r - x, b - y), output[1], self.target))
+                        else:
+                            overlay.hide()
+                        shown = output
+        finally:
+            self.stop.set()
+            self.state["status"] = "stopping"
+            if reader.is_alive():
+                reader.join()
+        if self.error:
+            raise self.error

@@ -19,6 +19,7 @@ from typing import Annotated, Literal
 from pathlib import Path
 
 import uvicorn
+import gaming
 from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -46,6 +47,8 @@ saving = threading.RLock()  # serializa inclusão, gravação e exclusão de job
 gpu = threading.Lock()  # a placa de vídeo é uma só: tradução de vídeos e legenda ao vivo se revezam
 live = {"on": False, "status": "", "error": "", "target": "", "program": "", "lines": []}  # só na memória, nunca no disco
 live_stop = threading.Event()
+game = {"on": False, "status": "", "error": "", "count": 0, "detected": 0, "hotkey": False}
+game_stop = threading.Event()
 
 
 class Cancelled(Exception):
@@ -401,6 +404,8 @@ def live_start(target: Annotated[str, Body()], pid: Annotated[int, Body()] = 0):
         raise HTTPException(422)
     if live["on"]:
         raise HTTPException(409, "A legenda ao vivo ainda está desligando. Espere um instante e tente de novo.")
+    if game["on"]:
+        raise HTTPException(409, "Desligue o Modo Gaming antes de iniciar a legenda ao vivo.")
     if not gpu.acquire(blocking=False):
         raise HTTPException(409, "Um vídeo está sendo traduzido agora, e os dois usam a placa de vídeo. "
                                  "Ligue a legenda ao vivo quando ele terminar, ou cancele a tradução.")
@@ -419,6 +424,62 @@ def live_end():
     if live["on"]:
         live["status"] = "stopping"
         live_stop.set()
+
+
+class GamingOptions(BaseModel):
+    source: str
+    target: str
+    area: Literal["full", "bottom"] = "full"
+
+
+@app.get("/api/gaming/sources")
+def gaming_sources(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return [{"id": item["id"], "name": item["name"]} for item in gaming.win.sources()]
+
+
+@app.get("/api/gaming")
+def gaming_state(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return game.copy()
+
+
+def run_game(session):
+    try:
+        session.run()
+    except UserError as exc:
+        game["error"] = str(exc)
+    except Exception:
+        traceback.print_exc()
+        game["error"] = "A tradução de tela parou. Confira o Ollama e tente novamente em janela sem bordas."
+    finally:
+        game.update(on=False, status="", count=0, detected=0, hotkey=False)
+        gpu.release()
+
+
+@app.post("/api/gaming")
+def gaming_start(options: GamingOptions):
+    source = next((s for s in gaming.win.sources() if s["id"] == options.source), None)
+    if source is None or options.target not in LANGUAGES:
+        raise HTTPException(422, "Atualize a lista e selecione uma janela ou monitor e um idioma.")
+    if not gpu.acquire(blocking=False):
+        raise HTTPException(409, "Já existe uma tradução em andamento. Aguarde o término ou desligue o modo ativo.")
+    try:
+        game_stop.clear()
+        game.update(on=True, status="loading", error="", count=0, detected=0, hotkey=False,
+                    source=options.source, target=options.target, area=options.area)
+        session = gaming.Session(source, options.target, options.area, game, game_stop)
+        threading.Thread(target=run_game, args=(session,), daemon=True).start()
+    except Exception:
+        game["on"] = False
+        gpu.release()
+        raise
+
+
+@app.delete("/api/gaming")
+def gaming_end():
+    if game["on"]:
+        game_stop.set()
 
 
 def open_window():

@@ -21,6 +21,8 @@ def check_ui(browser):
         "languages": {"pt": "Português", "en": "Inglês"},
         "videos": jobs, "restore-warnings": [], "live": {"on": False, "lines": []},
         "live/programs": [], "videos/1/pages.json": {"count": 1, "pages": {"1": []}},
+        "gaming": {"on": False},
+        "gaming/sources": [{"id": "screen:1", "name": "Monitor 1"}, {"id": "window:2:3", "name": "Demo"}],
     }
     root = "http://127.0.0.1:8765/"
 
@@ -29,6 +31,12 @@ def check_ui(browser):
         if url == root:
             return route.fulfill(path=Path(__file__).with_name("index.html"), content_type="text/html; charset=utf-8")
         key = url.removeprefix(root + "api/")
+        if key == "gaming" and route.request.method == "POST":
+            options = route.request.post_data_json
+            assert options == {"source": "window:2:3", "target": "pt", "area": "bottom"}
+            responses["gaming"] = dict(options, on=True, status="watching", count=2, detected=2, hotkey=True)
+        if key == "gaming" and route.request.method == "DELETE":
+            responses["gaming"] = {"on": False}
         if key.startswith("files?"):
             return route.fulfill(json={"id": "test"})
         if key in responses:
@@ -64,6 +72,15 @@ def check_ui(browser):
     page.reload(wait_until="networkidle")
     assert page.locator("#theme").get_attribute("aria-pressed") == "true"
     page.click("#theme")
+    page.click("#modes .gaming")
+    page.select_option("#game-source", "window:2:3")
+    page.select_option("#game-area", "bottom")
+    page.click("#game-start")
+    page.wait_for_selector("#game-stop")
+    assert page.locator("#game-source").is_disabled()
+    assert "Ctrl+Alt+F8" in page.inner_text("#game-info")
+    page.click("#game-stop")
+    page.wait_for_selector("#game-start")
     page.click('.top a[href="#imagens"]')
     page.select_option("#reading-direction", "rtl")
     with page.expect_request("**/api/files?*") as upload:
