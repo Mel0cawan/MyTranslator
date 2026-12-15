@@ -239,6 +239,70 @@ def test_live_mode_is_refused_while_a_video_uses_the_gpu():
             assert e.status_code == 409 and "traduzido" in e.detail and not app.live["on"]
 
 
+def test_translation_memory_is_scoped_and_requires_identical_context():
+    from unittest.mock import patch
+    history = [{"text": "The account", "translation": "A conta"}]
+    with patch.object(pipeline, "translation_request", side_effect=["A", "B", "C", "D", "E", "F"]) as ask:
+        with pipeline.translation_session():
+            assert pipeline.translate_line("Open", history, "pt") == "A"
+            assert pipeline.translate_line("Open", history, "pt") == "A"
+            history[0]["translation"] = "O cadastro"
+            assert pipeline.translate_line("Open", history, "pt") == "B"
+            assert pipeline.translate_line("Open", [], "pt") == "C"
+            assert pipeline.translate_line("Open", [], "pt", "sign") == "D"
+            assert pipeline.translate_line("Open", [], "es") == "E"
+        with pipeline.translation_session():
+            assert pipeline.translate_line("Open", [], "pt") == "F"
+        assert ask.call_count == 6
+
+
+def test_image_translation_memory_and_idle_timeout():
+    import json
+    from unittest.mock import patch
+    requests = []
+
+    def send(request, timeout):
+        import io
+        requests.append(json.loads(request.data))
+        return io.BytesIO(b'{"message":{"content":"Oi"}}')
+
+    with patch.object(pipeline.urllib.request, "urlopen", send):
+        with pipeline.translation_session():
+            for source in ("en", "en", "es"):
+                assert pipeline.translate_plain("Hey", source, "pt") == "Oi"
+        assert len(requests) == 2
+        assert all(r["keep_alive"] == "45s" and r["options"]["num_gpu"] == 16 for r in requests)
+        pipeline.translate_line("Hey", [], "pt")
+        assert "keep_alive" not in requests[-1]  # ao vivo
+
+
+def test_duplicate_voice_clips_are_synthesized_once_and_resumed():
+    import asyncio
+    from unittest.mock import patch
+    import edge_tts
+    calls, progress = [], []
+
+    class Voice:
+        def __init__(self, text, voice):
+            calls.append(text)
+            self.data = text.encode()
+
+        async def stream(self):
+            await asyncio.sleep(0)
+            yield {"type": "audio", "data": self.data}
+
+    with tempfile.TemporaryDirectory() as tmp, patch.object(edge_tts, "Communicate", Voice), \
+            patch.object(pipeline, "ffmpeg", side_effect=lambda *a, stdin: stdin):
+        folder = Path(tmp)
+        (folder / "2.pcm").write_bytes(b"saved")
+        texts = ["a", "b", "old", "a", "old", "c", "d", "e"]
+        asyncio.run(pipeline.speak(texts, "voice", folder, progress.append))
+        assert sorted(calls) == list("abcde")
+        assert [(folder / f"{i}.pcm").read_bytes() for i in range(len(texts))] == [
+            b"a", b"b", b"saved", b"a", b"saved", b"c", b"d", b"e"]
+        assert progress == sorted(progress) and progress[-1] == 1
+
+
 def test_translation_retries_lost_details_and_preserves_context_on_first_attempt():
     from unittest.mock import patch
     previous = [{"text": "Ready?", "translation": "Tudo pronto?"}]
@@ -450,8 +514,27 @@ def test_image_translator_gets_its_exact_prompt_and_loses_quotes():
         pipeline.ollama = real
 
 
+def test_pages_are_decoded_on_demand_in_natural_order():
+    import zipfile
+    from unittest.mock import patch
+    from PIL import Image
+    import images
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        with zipfile.ZipFile(folder / "source-0", "w") as archive:
+            for n in (10, 2):
+                archive.writestr(f"{n}.png", images.png(Image.new("RGB", (3, 3), (n, 0, 0))))
+        with patch.object(images, "open_image", wraps=images.open_image) as decode:
+            pages = images.load_pages(folder)
+            assert next(pages).getpixel((0, 0)) == (2, 0, 0)
+            assert decode.call_count == 1
+            assert [page.getpixel((0, 0)) for page in pages] == [(10, 0, 0)]
+
+
 def test_every_page_is_read_before_the_first_translation():
     import json
+    import zipfile
     from PIL import Image
     import images
 
@@ -481,6 +564,9 @@ def test_every_page_is_read_before_the_first_translation():
                 for name, function in real.items():
                     setattr(images, name, function)
             data = json.loads((folder / "pages.json").read_text("utf-8"))
+            with zipfile.ZipFile(folder / "translated.cbz") as book:
+                assert book.namelist() == ["0001.png", "0002.png"]
+                assert book.read("0002.png") == (folder / "translated-2.png").read_bytes()
         assert data["read"] == {} and data["source"] == "en"
         return log, [b["translation"] for n in ("1", "2") for b in data["pages"][n]]
 
@@ -539,6 +625,7 @@ def test_documents_come_back_in_the_same_format_with_every_paragraph_translated(
     import pymupdf
     import documents
     real, documents.translate_line = documents.translate_line, lambda text, previous, target, kind: f"PT {text}"
+    release, documents.release_model = documents.release_model, lambda model: None
     try:
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
@@ -582,6 +669,7 @@ def test_documents_come_back_in_the_same_format_with_every_paragraph_translated(
             assert (folder / "pdf" / "translations.json").exists()  # o que já foi traduzido fica guardado para continuar
     finally:
         documents.translate_line = real
+        documents.release_model = release
 
 
 def test_pages_sent_together_are_split_by_size():

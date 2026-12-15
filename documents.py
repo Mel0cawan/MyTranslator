@@ -9,7 +9,7 @@ import re
 import zipfile
 from pathlib import Path
 
-from pipeline import UserError, save, translate_line
+from pipeline import IMAGE_TRANSLATOR, UserError, release_model, save, translate_line
 
 DOCUMENTS = (".pdf", ".epub", ".docx", ".txt")
 FONTS = Path("C:/Windows/Fonts")
@@ -164,6 +164,7 @@ def text(source, out, target, folder, report):
 def translate_document(folder, job, report):
     ext = job["ext"]
     report("read", 0)
+    release_model(IMAGE_TRANSLATOR)  # deixa espaço para o contexto de 8192 tokens do livro
     tmp = folder / f"translated.tmp{ext}"
     {".pdf": pdf, ".epub": epub, ".docx": word, ".txt": text}[ext](folder / "source-0", tmp, job["target"], folder, report)
     tmp.replace(folder / f"translated{ext}")

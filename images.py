@@ -50,14 +50,14 @@ def open_image(data):
 
 def load_pages(folder):
     """Abre o que foi enviado como páginas, na ordem: imagens soltas, um .zip ou .cbz de imagens, ou um PDF escaneado."""
-    pages = []
     for source in sorted(folder.glob("source-*"), key=lambda p: int(p.name.split("-")[1])):
-        head = source.read_bytes()[:5]
+        with source.open("rb") as stream:
+            head = stream.read(5)
         if head[:4] == b"PK\x03\x04":
             with zipfile.ZipFile(source) as z:
                 for info in sorted((i for i in z.infolist() if not i.is_dir()), key=lambda i: natural(i.filename)):
                     try:
-                        pages.append(open_image(z.read(info)))
+                        yield open_image(z.read(info))
                     except UserError:
                         pass  # arquivos que não são imagem, como o ComicInfo.xml dos .cbz
         elif head == b"%PDF-":
@@ -65,12 +65,9 @@ def load_pages(folder):
             with pymupdf.open(source) as pdf:
                 for page in pdf:
                     pixels = page.get_pixmap(dpi=150)
-                    pages.append(Image.frombytes("RGB", (pixels.width, pixels.height), pixels.samples))
+                    yield Image.frombytes("RGB", (pixels.width, pixels.height), pixels.samples)
         else:
-            pages.append(open_image(source.read_bytes()))
-    if not pages:
-        raise UserError("Nenhuma imagem foi encontrada nos arquivos enviados.")
-    return pages
+            yield open_image(source.read_bytes())
 
 
 def shape(quad, width, height):
@@ -605,10 +602,14 @@ def translate_images(folder, job, report):
     data = json.loads(results.read_text("utf-8")) if results.exists() else {}
     if "count" not in data:
         report("prepare", 0)
-        pages = load_pages(folder)
-        for n, page in enumerate(pages, 1):
+        count = 0
+        for n, page in enumerate(load_pages(folder), 1):
             save(folder / f"original-{n}.png", png(page))
-        data = {"count": len(pages), "pages": {}}
+            page.close()
+            count = n
+        if not count:
+            raise UserError("Nenhuma imagem foi encontrada nos arquivos enviados.")
+        data = {"count": count, "pages": {}}
         save(results, json.dumps(data))
     count = job["pages"] = data["count"]
     # primeiro o Gemma lê todas as páginas, depois o tradutor traduz todas: os dois não cabem juntos na placa de vídeo, e
@@ -681,8 +682,8 @@ def translate_images(folder, job, report):
         save(results, json.dumps(data, ensure_ascii=False))
     if count > 1:  # capítulo inteiro num arquivo só, que os leitores de quadrinhos abrem
         report("draw", 1, page=count)
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w") as z:
+        tmp = folder / "translated.cbz.tmp"
+        with zipfile.ZipFile(tmp, "w") as z:
             for n in range(1, count + 1):
                 z.write(folder / f"translated-{n}.png", f"{n:04}.png")
-        save(folder / "translated.cbz", buffer.getvalue())
+        tmp.replace(folder / "translated.cbz")

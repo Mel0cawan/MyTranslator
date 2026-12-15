@@ -17,7 +17,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import wave
-from collections import Counter
+from collections import Counter, OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 import numpy as np
@@ -178,10 +180,8 @@ def whisper(device, kind):
         if str(dll) not in os.environ["PATH"]:
             os.environ["PATH"] = f"{dll}{os.pathsep}{os.environ['PATH']}"
     from faster_whisper import WhisperModel
-    try:  # o TranslateGemma fica aberto entre uma imagem e outra: sem ele sair, o Whisper não cabe na placa
-        unload(IMAGE_TRANSLATOR)
-    except OSError:  # Ollama fechado: não há o que tirar
-        pass
+    if device == "cuda":
+        release_model(IMAGE_TRANSLATOR)
     return WhisperModel(WHISPER, device=device, compute_type=kind)
 
 
@@ -228,7 +228,33 @@ def group_sentences(words):
 
 # ---------- tradução ----------
 
+_translations = ContextVar("translations", default=None)
+
+
+@contextmanager
+def translation_session():
+    """Uma memória de tradução por tarefa. Nunca compartilha texto com a próxima aula."""
+    token = _translations.set(OrderedDict())
+    try:
+        yield
+    finally:
+        _translations.reset(token)
+
+
+def remember(key, result):
+    cache = _translations.get()
+    if cache is not None and result:
+        cache[key] = result
+        if len(cache) > 512:
+            cache.popitem(last=False)
+    return result
+
+
 def ollama(route, timeout=300, **body):
+    # A fila costuma enviar vários pedidos em sequência. Na pausa, devolve a VRAM.
+    # A legenda ao vivo fica fora da sessão para não recarregar após cada silêncio.
+    if route == "chat" and _translations.get() is not None:
+        body.setdefault("keep_alive", "45s")
     request = urllib.request.Request(f"{OLLAMA}/api/{route}", json.dumps({"stream": False, **body}).encode(),
                                      {"Content-Type": "application/json"})
     with urllib.request.urlopen(request, timeout=timeout) as r:
@@ -250,6 +276,14 @@ def unload(model):
         if model not in loaded():
             return
         time.sleep(0.5)
+
+
+def release_model(model):
+    """Não perde o trabalho pronto se o Ollama já tiver fechado."""
+    try:
+        unload(model)
+    except (OSError, ValueError, KeyError):
+        pass
 
 
 def has_model(name):
@@ -382,6 +416,10 @@ def translate_line(text, previous, target, kind="video"):
     """Usa o contexto na primeira tentativa. Isola o trecho se a resposta perder dados."""
     if not any(c.isalpha() for c in text) or LITERALS.fullmatch(text):
         return text
+    cache = _translations.get()
+    key = (kind, target, text, tuple((p["text"], p["translation"]) for p in previous))
+    if cache is not None and key in cache:
+        return cache[key]
     for retry in (False, True):
         result = retry_translation(text, target, kind) if retry else translation_request(text, previous, target, kind, False)
         if not any(c.isalnum() for c in result) or re.search(r"</?text>", result, re.I):
@@ -389,7 +427,7 @@ def translate_line(text, previous, target, kind="video"):
         if target != "en" and re.match(r"^(?:Okay, understood|Here(?:'s| is) (?:the|your) translation)\b", result, re.I):
             continue
         if preserves_details(text, result):
-            return result
+            return remember(key, result)
     if kind in ("comic", "sign"):
         return text
     raise IncompleteTranslation("A tradução ficou incompleta ou alterou números ou código. Tente novamente.")
@@ -407,6 +445,10 @@ def source_language(texts):
 
 def translate_plain(text, source, target):
     """Tradução pelo TranslateGemma, no pedido exato para o qual ele foi treinado, com as duas linhas em branco."""
+    cache = _translations.get()
+    key = (IMAGE_TRANSLATOR, source, target, text)
+    if cache is not None and key in cache:
+        return cache[key]
     s, t, code = SOURCES[source], LANGUAGES[target][1], LANGUAGES[target][3][:5]
     prompt = (f"You are a professional {s} ({source}) to {t} ({code}) translator. Your goal is to accurately convey the "
               f"meaning and nuances of the original {s} text while adhering to {t} grammar, vocabulary, and cultural "
@@ -431,7 +473,7 @@ def translate_plain(text, source, target):
         translation = re.sub(r"\((?:a|o|as|os)\)", "", translation)  # "obrigado(a)": fica "obrigado"
     if len(translation) > 1 and translation[0] in '"“' and translation[-1] in '"”' and text[0] not in '"“':
         translation = translation[1:-1]
-    return translation
+    return remember(key, translation) if reply.get("done_reason") != "length" else translation
 
 
 def translate(data, target, transcript, progress):
@@ -482,7 +524,6 @@ def shorten(sentences, durations, total, target, progress):
             s["translation"] = text
             changed.append(i)
         progress((n + 1) / len(slow))
-    ollama("generate", model=TRANSLATOR, keep_alive=0)  # libera a placa de vídeo para o próximo vídeo
     return changed
 
 
@@ -493,13 +534,17 @@ async def speak(texts, voice, folder, progress):
     import aiohttp
     import edge_tts
 
-    limit, done = asyncio.Semaphore(4), 0
+    # A voz é fixa por tarefa. Uma única síntese atende todas as ocorrências idênticas.
+    groups = {}
+    for i, text in enumerate(texts):
+        groups.setdefault(text, []).append(folder / f"{i}.pcm")
+    pending, done = iter(groups.items()), 0
 
-    async def one(i, text):
+    async def record_next():
         nonlocal done
-        path = folder / f"{i}.pcm"
-        async with limit:
-            if not path.exists():
+        for text, paths in pending:
+            missing = [path for path in paths if not path.exists()]
+            if len(missing) == len(paths):
                 pcm = b""
                 for attempt in range(4 if any(c.isalnum() for c in text) else 0):
                     try:
@@ -513,14 +558,17 @@ async def speak(texts, voice, folder, progress):
                         if attempt == 3:
                             raise UserError("O serviço de voz não respondeu. Confira a internet e tente de novo.") from e
                         await asyncio.sleep(2 ** attempt)
+            elif missing:
+                pcm = next(path for path in paths if path.exists()).read_bytes()
+            for path in missing:
                 save(path, pcm)
-        done += 1
-        progress(done / len(texts))
+            done += len(paths)
+            progress(done / len(texts))
 
     try:
         async with asyncio.TaskGroup() as group:
-            for i, text in enumerate(texts):
-                group.create_task(one(i, text))
+            for _ in range(min(4, len(groups))):
+                group.create_task(record_next())
     except ExceptionGroup as group:  # mostra a primeira falha, não o grupo inteiro
         raise group.exceptions[0] from None
 
@@ -659,11 +707,14 @@ def process(folder, job, report):
     if not data.get("shortened"):
         report("assemble", 0)
         durations = clip_seconds(clips, len(sentences))
-        for i in shorten(sentences, durations, duration, job["target"], lambda f: report("assemble", f * 0.5)):
+        changed = shorten(sentences, durations, duration, job["target"], lambda f: report("assemble", f * 0.5))
+        release_model(TRANSLATOR)
+        for i in changed:
             (clips / f"{i}.pcm").unlink()
         data["shortened"] = True
         save(transcript, json.dumps(data, ensure_ascii=False))
-        record(lambda f: report("assemble", 0.5 + f * 0.2))
+        if changed:
+            record(lambda f: report("assemble", 0.5 + f * 0.2))
     write_subtitles(sentences, "translation", job["target"], folder / "translated.vtt")
 
     report("assemble", 0.7)

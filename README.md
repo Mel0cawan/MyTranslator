@@ -91,6 +91,15 @@ Imagens, documentos e vídeos usam a mesma fila e a mesma placa de vídeo: um es
 - `videos/`: cópias dos vídeos, imagens e documentos, e os resultados. Excluir na tela libera o espaço.
 - Testes: `.venv\Scripts\python test_pipeline.py`
 
+## Desempenho e memória
+
+- Cada tarefa da fila guarda até 512 traduções na RAM. A tradução com contexto só é reutilizada para o mesmo texto, tipo, idioma de destino e histórico de originais e traduções. A segunda tradução de imagens, pelo TranslateGemma, usa o texto e os idiomas de origem e destino. A memória é descartada ao concluir ou cancelar a tarefa.
+- Para os pedidos da fila, o Ollama recebe um prazo de 45 segundos de inatividade para liberar o modelo. Isso reduz o uso de VRAM nas pausas. Uma pausa longa pode exigir recarregamento. O modo ao vivo mantém seu comportamento durante silêncios.
+- Frases idênticas de uma mesma dublagem compartilham a síntese de voz. Cada ocorrência mantém seu próprio ajuste de velocidade e posição no vídeo.
+- O programa abre as páginas de um capítulo uma por vez e monta o CBZ no disco. É preciso ter espaço para as páginas e o arquivo final.
+
+Em um teste local com a RTX 3060 Ti de 8 GB e o Gemma 3 4B já carregado, traduzir oito placas com quatro textos distintos levou 4,08 s sem reutilização e 2,00 s com reutilização. Os textos resultantes foram idênticos. O ganho depende das repetições. Em um teste separado de leitura de 24 páginas PNG de 1280 × 1600 em um ZIP, o pico de RAM do processo foi de 243,5 MiB mantendo a lista de páginas e 63,3 MiB lendo uma por vez, com os mesmos pixels. Essas medições cobrem etapas isoladas.
+
 ## Requisitos
 
 Python 3.11 ou mais novo, ffmpeg e Ollama (`ollama pull gemma3:4b`). Para links, yt-dlp. Para traduzir imagens melhor, `ollama pull translategemma:12b`.

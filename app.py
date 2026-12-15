@@ -27,7 +27,7 @@ from starlette.requests import ClientDisconnect
 from documents import DOCUMENTS, translate_document
 from images import translate_images
 from live import listen, program_name, programs
-from pipeline import LANGUAGES, ROOT, UserError, check_tools, list_link, process, save
+from pipeline import LANGUAGES, ROOT, UserError, check_tools, list_link, process, save, translation_session
 
 PORT = 8765
 URL = f"http://127.0.0.1:{PORT}"
@@ -106,7 +106,7 @@ def worker():
                 raise Cancelled
             job.update(step=step, progress=round(fraction, 3), **data)
 
-        with gpu:  # com a legenda ao vivo ligada, o vídeo espera na fila
+        with gpu, translation_session():  # com a legenda ao vivo ligada, o vídeo espera na fila
             job["status"] = "processing"
             try:
                 RUN[job.get("kind", "video")](VIDEOS / video_id, job, report)

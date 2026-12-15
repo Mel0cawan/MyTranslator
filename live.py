@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from pipeline import DEVICES, TRANSLATOR, IncompleteTranslation, UserError, ollama, translate_line, whisper
+from pipeline import DEVICES, TRANSLATOR, IncompleteTranslation, UserError, ollama, release_model, translate_line, whisper
 
 RATE = 16000  # o Whisper e o detector de fala trabalham com 16 mil amostras por segundo
 SHORTEST, LONGEST = 3, 6  # segundos de fala por pedaço: menos perde o contexto, mais atrasa a legenda
@@ -238,7 +238,7 @@ def listen(target, pid, stop, state):
     from faster_whisper.vad import VadOptions, get_speech_timestamps
 
     model = load_whisper()
-    ollama("generate", model=TRANSLATOR)  # carrega o tradutor agora, para a primeira legenda não demorar
+    ollama("generate", model=TRANSLATOR, options={"num_ctx": 4096})  # mesmo contexto da primeira legenda
     sound = queue.Queue()
 
     def hear():  # roda à parte, para o som não se perder enquanto a fala anterior é traduzida
@@ -296,7 +296,4 @@ def listen(target, pid, stop, state):
                 show(line, source)
     finally:
         stop.set()
-        try:
-            ollama("generate", model=TRANSLATOR, keep_alive=0)  # libera a placa de vídeo
-        except OSError:
-            pass
+        release_model(TRANSLATOR)
