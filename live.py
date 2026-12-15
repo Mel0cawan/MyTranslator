@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-from pipeline import DEVICES, TRANSLATOR, UserError, ollama, translate_line, whisper
+from pipeline import DEVICES, TRANSLATOR, IncompleteTranslation, UserError, ollama, translate_line, whisper
 
 RATE = 16000  # o Whisper e o detector de fala trabalham com 16 mil amostras por segundo
 SHORTEST, LONGEST = 3, 6  # segundos de fala por pedaço: menos perde o contexto, mais atrasa a legenda
@@ -255,7 +255,10 @@ def listen(target, pid, stop, state):
         previous = [p for p in lines[-4:] if p["translation"]]
         lines.append(line)
         del lines[:-KEEP]
-        line["translation"] = text if source == target else translate_line(text, previous, target)
+        try:
+            line["translation"] = text if source == target else translate_line(text, previous, target)
+        except IncompleteTranslation:
+            line["translation"] = text  # uma fala ruim não interrompe a aula inteira
 
     # pausas a partir de 0,3 s separam os trechos; o padrão do faster-whisper (2 s) é para arquivos inteiros
     vad = VadOptions(min_silence_duration_ms=300, speech_pad_ms=150)

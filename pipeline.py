@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import wave
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -288,14 +289,22 @@ PROMPTS = {
 TRANSLATION = {"type": "object", "properties": {"translation": {"type": "string"}}, "required": ["translation"]}
 
 
-def translate_line(text, previous, target, kind="video"):
-    """Traduz um trecho; os anteriores, já traduzidos, vão junto para manter termos e pronomes coerentes."""
+def translation_request(text, previous, target, kind, retry):
     language = LANGUAGES[target][1]
     system = PROMPTS[kind].format(language=language)
-    # falas soltas de quadrinho, como "Você pode me ajudar?", o Gemma às vezes responde em vez de traduzir: o pedido
-    # escrito em volta do texto e a resposta num campo de JSON fazem ele traduzir
-    boxed = kind in ("comic", "sign")
-    ask = (lambda t: f"Translate into {language}:\n<text>\n{t}\n</text>") if boxed else (lambda t: t)
+    system += (" Translate every sentence. Preserve numbers, negations, conditions and uncertainty."
+               " Render idioms by their intended meaning, not literally.")
+    if target == "pt" and kind != "sign":
+        system += " Use everyday Brazilian phrasing, avoiding literal English constructions."
+        if kind == "video":
+            system += " Sound like a Brazilian teacher explaining directly to the viewer. Trim verbal fillers, never facts."
+    if retry:
+        system += " Keep all digits, URLs and inline code exactly as written. Translate only the enclosed text."
+    boxed = kind in ("comic", "sign") or retry
+
+    def ask(t):
+        return f"Translate into {language}:\n<text>\n{t}\n</text>"
+
     say = (lambda t: json.dumps({"translation": t}, ensure_ascii=False)) if boxed else (lambda t: t)
     history = [m for p in previous for m in
                ({"role": "user", "content": ask(p["text"])}, {"role": "assistant", "content": say(p["translation"])})]
@@ -317,12 +326,73 @@ def translate_line(text, previous, target, kind="video"):
             content = json.loads(content)["translation"]
         except (ValueError, KeyError, TypeError):
             content = content if loose else ""
-    translation = " ".join(str(content).split())
-    if not translation and previous:  # o Gemma às vezes responde vazio com o contexto; sozinho, ele traduz
-        return translate_line(text, [], target, kind)
+    if not isinstance(content, str) or reply.get("done_reason") == "length":
+        return ""
+    translation = " ".join(content.split())
     if len(translation) > 1 and translation[0] in '"“' and translation[-1] in '"”' and text[0] not in '"“':
         translation = translation[1:-1]  # aspas que ele põe em volta, apesar do pedido
-    return translation
+    return translation.strip()
+
+
+LITERALS = re.compile(r"`[^`\n]+`|https?://[^\s<>]+(?<![.,;:!?)])|(?<!\w)--[\w-]+")
+NUMBERS = re.compile(r"(?:(?<!\w)[+−-])?\d+(?:[.,]\d+)*")
+TRANSLATION_TOKENS = re.compile(f"{LITERALS.pattern}|{NUMBERS.pattern}")
+NEGATIVE_PT = re.compile(r"\b(não|nunca|jamais|nem|sem|nenhum|nenhuma|nada|ninguém)\b", re.I)
+
+
+class IncompleteTranslation(UserError):
+    """O modelo não conseguiu produzir um trecho utilizável."""
+
+
+def preserves_details(original, candidate):
+    """Compara valores mesmo quando vírgula e ponto trocam de papel na tradução."""
+    def numbers(line):
+        return Counter(n.replace(",", ".").replace("−", "-") for n in NUMBERS.findall(line))
+
+    if numbers(original) != numbers(candidate):
+        return False
+    for token in LITERALS.findall(original):
+        if token.startswith("`"):
+            if token[1:-1] not in candidate:
+                return False
+        elif token not in LITERALS.findall(candidate.replace("`", "")):
+            return False
+    return True
+
+
+def retry_translation(text, target, kind):
+    """Evita que o modelo escreva valores por extenso ou traduza comandos na segunda tentativa."""
+    tokens = {}
+
+    def protect(match):
+        marker = f"[X{len(tokens) + 1}]"
+        tokens[marker] = match.group()
+        return marker
+
+    masked = text if re.search(r"\[X\d+\]", text) else TRANSLATION_TOKENS.sub(protect, text)
+    result = translation_request(masked, [], target, kind, True)
+    if tokens and Counter(re.findall(r"\[X\d+\]", result)) != Counter(tokens.keys()):
+        return ""
+    for marker, original in tokens.items():
+        result = result.replace(marker, original)
+    return result
+
+
+def translate_line(text, previous, target, kind="video"):
+    """Usa o contexto na primeira tentativa. Isola o trecho se a resposta perder dados."""
+    if not any(c.isalpha() for c in text) or LITERALS.fullmatch(text):
+        return text
+    for retry in (False, True):
+        result = retry_translation(text, target, kind) if retry else translation_request(text, previous, target, kind, False)
+        if not any(c.isalnum() for c in result) or re.search(r"</?text>", result, re.I):
+            continue
+        if target != "en" and re.match(r"^(?:Okay, understood|Here(?:'s| is) (?:the|your) translation)\b", result, re.I):
+            continue
+        if preserves_details(text, result):
+            return result
+    if kind in ("comic", "sign"):
+        return text
+    raise IncompleteTranslation("A tradução ficou incompleta ou alterou números ou código. Tente novamente.")
 
 
 def source_language(texts):
@@ -387,7 +457,7 @@ def shorten(sentences, durations, total, target, progress):
     example = [{"role": "user", "content": "Original: Okay, so now what we're going to do is basically just open up "
                 "the settings menu.\nLine (17 words): Certo, então agora o que nós vamos fazer é basicamente só abrir "
                 "o menu de configurações.\nRewrite with about 12 words."},
-               {"role": "assistant", "content": "Certo, agora vamos simplesmente abrir o menu de configurações."}]
+               {"role": "assistant", "content": "Certo, agora vamos simplesmente abrir o menu de configurações."}] if target == "pt" else []
     unit = "characters" if target in ("ja", "zh") else "words"  # chinês e japonês não separam palavras
     starts = [s["start"] for s in sentences]
     plan = schedule(starts, durations, total)
@@ -405,7 +475,10 @@ def shorten(sentences, durations, total, target, progress):
                                         f"Rewrite with about {size} {unit}."}])
         text = " ".join(reply["message"]["content"].split())
         # menos da metade do tamanho quase sempre perdeu parte do conteúdo: aí a voz só acelera
-        if len(s["translation"]) / 2 <= len(text) < len(s["translation"]):
+        original = s["translation"]
+        changed_negative = target == "pt" and len(NEGATIVE_PT.findall(original)) != len(NEGATIVE_PT.findall(text))
+        if (len(original) / 2 <= len(text) < len(original) and preserves_details(original, text)
+                and not changed_negative and reply.get("done_reason") != "length"):
             s["translation"] = text
             changed.append(i)
         progress((n + 1) / len(slow))

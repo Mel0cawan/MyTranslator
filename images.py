@@ -15,7 +15,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from pipeline import (IMAGE_TRANSLATOR, TRANSLATOR, UserError, has_model, ollama, save, source_language,
-                      translate_line, translate_plain)
+                      preserves_details, translate_line, translate_plain)
 
 FONTS = Path("C:/Windows/Fonts")
 # letra de quadrinho em falas e efeitos, letra reta em placas; japonês, coreano e chinês precisam de fontes com esses caracteres
@@ -589,7 +589,7 @@ def pick(text, draft, better):
     """A tradução do TranslateGemma, que acerta mais gíria; a do Gemma quando ele deixou o texto como está (nome,
     marca, assinatura ou fórmula, que o TranslateGemma traduz: "TACHYON!" virava "TÁCHION!"), quando o TranslateGemma
     não traduziu ("CAT") ou quando ele desandou e explicou ou pediu desculpas em vez de traduzir."""
-    if better is None or same_text(better, text) or kept(text, draft):
+    if better is None or same_text(better, text) or kept(text, draft) or not preserves_details(text, better):
         return draft
     return draft if not any(c.isalnum() for c in better) or len(better) > 3 * size(text) + 20 else better
 

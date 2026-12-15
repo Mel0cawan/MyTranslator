@@ -239,6 +239,60 @@ def test_live_mode_is_refused_while_a_video_uses_the_gpu():
             assert e.status_code == 409 and "traduzido" in e.detail and not app.live["on"]
 
 
+def test_translation_retries_lost_details_and_preserves_context_on_first_attempt():
+    from unittest.mock import patch
+    previous = [{"text": "Ready?", "translation": "Tudo pronto?"}]
+    text = "Wait 1.5 seconds, then run `npm run build`."
+    for bad in ["Espere 15 segundos e rode npm run build.", "Aguarde 1,5 segundos.",
+                "Okay, understood. Let's begin.", "", "<text>1,5 npm run build</text>"]:
+        replies = [{"message": {"content": bad}},
+                   {"message": {"content": '{"translation":"Espere [X1] segundos e rode [X2]."}'}}]
+        with patch.object(pipeline, "ollama", side_effect=replies) as chat:
+            assert pipeline.translate_line(text, previous, "pt") == "Espere 1.5 segundos e rode `npm run build`."
+            first, second = [call.kwargs for call in chat.call_args_list]
+            assert first["messages"][2]["content"] == "Tudo pronto?"
+            assert first["messages"][-1]["content"].endswith(f"<text>\n{text}\n</text>")
+            assert len(second["messages"]) == 2 and second["format"] == pipeline.TRANSLATION
+            assert "Wait [X1] seconds, then run [X2]." in second["messages"][-1]["content"]
+
+
+def test_translation_avoids_unnecessary_calls_and_rejects_truncated_text():
+    from unittest.mock import patch
+    with patch.object(pipeline, "ollama") as chat:
+        for text in ("...", "42", "https://example.org/x", "`npm run build`"):
+            assert pipeline.translate_line(text, [], "pt") == text
+        chat.assert_not_called()
+        chat.return_value = {"message": {"content": "Aguarde 1,5 segundos."}}
+        assert pipeline.translate_line("Wait 1.5 seconds.", [], "pt") == "Aguarde 1,5 segundos."
+        assert chat.call_count == 1
+        chat.return_value = {"message": {"content": '{"translation":"Aguarde"}'}, "done_reason": "length"}
+        try:
+            pipeline.translate_line("Wait here.", [], "pt", "document")
+            raise AssertionError("aceitou resposta truncada")
+        except pipeline.IncompleteTranslation:
+            pass
+        assert pipeline.translate_line("Wait here.", [], "pt", "comic") == "Wait here."
+
+
+def test_translation_preserves_values_and_exact_links():
+    assert pipeline.preserves_details("Set to -1.5", "Defina como −1,5")
+    assert not pipeline.preserves_details("Set to -1.5", "Defina como 1,5")
+    assert not pipeline.preserves_details("Run --test", "Rode --testing")
+    assert not pipeline.preserves_details("Go to https://example.org/a", "Abra https://example.org/abc")
+    assert pipeline.preserves_details("Use https://example.org/a.", "Acesse https://example.org/a!")
+
+
+def test_shortening_keeps_numbers_negation_and_code():
+    from unittest.mock import patch
+    original = "Não espere 30 segundos para rodar `npm run build`."
+    for bad in ("Espere 30 segundos e rode npm run build.", "Não espere 3 s para rodar npm run build.",
+                "Não espere 30 segundos para compilar."):
+        lines = [{"text": "Don't wait 30 seconds to run `npm run build`.", "start": 0, "translation": original}]
+        with patch.object(pipeline, "ollama", return_value={"message": {"content": bad}}):
+            assert shorten(lines, [5], 3, "pt", lambda f: None) == []
+            assert lines[0]["translation"] == original
+
+
 def test_empty_translation_is_retried_without_context_and_loses_quotes():
     replies, calls = iter(['{"translation": ""}', '{"translation": "\\"O gato comeu a chave!\\""}']), []
     real = pipeline.ollama
@@ -279,7 +333,7 @@ def test_json_that_never_closes_is_asked_again_as_plain_text():
     import urllib.error
 
     def fake(route, **body):
-        if "format" in body or body["messages"][-1]["content"] == "Hello":  # o Ollama corta a resposta sem fim
+        if "format" in body or "Hello" in body["messages"][-1]["content"]:  # o Ollama corta a resposta sem fim
             raise urllib.error.HTTPError("", 500, "Internal Server Error", {}, None)
         return {"message": {"content": "“Que força, hein?”"}}
     real, pipeline.ollama = pipeline.ollama, fake
@@ -449,6 +503,7 @@ def test_every_page_is_read_before_the_first_translation():
 
 def test_the_better_translation_is_kept_unless_it_is_a_name_untranslated_or_rambling():
     from images import pick
+    assert pick("Level 12", "Nível 12", "Nível 2") == "Nível 12"
     assert pick("why dis look so mad", "Por que isso tá tão mal?", "Por que você parece tão bravo?") \
         == "Por que você parece tão bravo?"
     assert pick("TACHYON!", "TACHYON!", "TÁCHION!") == "TACHYON!"  # o Gemma viu que é nome
