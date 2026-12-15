@@ -64,6 +64,94 @@ def test_shorten_rewrites_only_lines_that_do_not_fit():
     assert "Rewrite with about 4 words." in asked[0]  # 6 palavras * (2 s livres * 1.1 / 3 s de fala)
 
 
+def test_restore_preserves_files_and_resumes_only_valid_pending_jobs():
+    import json
+    import queue
+    from unittest.mock import patch
+    import app
+
+    with tempfile.TemporaryDirectory() as tmp, patch.multiple(
+        app, VIDEOS=Path(tmp), jobs={}, todo=queue.Queue(), restore_warnings=[]
+    ), patch.object(app.logging, "warning"):
+        root = Path(tmp)
+        (root / "backup").mkdir()
+        (root / "backup" / "aula.txt").write_text("original")
+        missing = "a" * 32
+        (root / missing).mkdir()
+        (root / missing / "source").write_bytes(b"video")
+        for i, (name, status) in enumerate([("z", "processing"), ("a", "queued"),
+                                             ("ok", "ready"), ("failed", "error")]):
+            job = dict(id=name, name=name, target="pt", voice="f", created=i, status=status)
+            (root / name).mkdir()
+            (root / name / "job.json").write_text(json.dumps(job))
+        invalid = {"broken": "{", "empty": "[]", "wrong": json.dumps(job),
+                   "bad-order": json.dumps(dict(job, id="bad-order", order="x")),
+                   "bad-number": json.dumps(dict(job, id="bad-number", total=float("nan")))}
+        for name, content in invalid.items():
+            (root / name).mkdir()
+            (root / name / "job.json").write_text(content)
+
+        def snapshot():
+            return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        app.restore()
+        assert snapshot() == before
+        assert set(app.recovery_warnings()) == set(invalid) | {missing}
+        assert [j["status"] for j in app.list_videos()] == ["queued", "queued", "ready", "error"]
+        assert [app.todo.get_nowait(), app.todo.get_nowait()] == ["z", "a"]
+        assert app.todo.empty()
+        assert app.jobs["z"]["course"] == "" and app.jobs["z"]["order"] == 0
+
+
+def test_worker_continues_after_save_failure():
+    from unittest.mock import Mock, patch
+    import app
+
+    jobs = {name: {"id": name, "status": "queued"} for name in ("first", "next")}
+    pending = Mock()
+    pending.get.side_effect = ["first", "next", StopIteration]
+    with patch.multiple(app, jobs=jobs, todo=pending, RUN={"video": Mock()}), \
+            patch.object(app, "save_job", side_effect=[OSError("disk full"), None]), \
+            patch.object(app.logging, "exception"):
+        try:
+            app.worker()
+        except StopIteration:
+            pass
+    assert jobs["first"]["status"] == "error"
+    assert jobs["next"]["status"] == "ready"
+
+
+def test_video_resumes_translation_with_previous_context():
+    import json
+    from unittest.mock import patch
+
+    data = {"language": "en", "sentences": [{"text": str(i)} for i in range(13)]}
+    calls = []
+
+    def fake(text, previous, target):
+        calls.append(text)
+        assert [p["translation"] for p in previous] == [
+            f"PT {i}" for i in range(max(0, int(text) - 4), int(text))]
+        if len(calls) == 12:
+            raise InterruptedError
+        return "PT " + text
+
+    with tempfile.TemporaryDirectory() as tmp, patch.object(pipeline, "translate_line", fake):
+        path = Path(tmp) / "transcript.json"
+        try:
+            pipeline.translate(data, "pt", path, lambda f: None)
+        except InterruptedError:
+            pass
+        saved = json.loads(path.read_text("utf-8"))
+        assert sum("translation" in s for s in saved["sentences"]) == 10
+        progress = []
+        pipeline.translate(saved, "pt", path, progress.append)
+        assert calls[12:] == ["10", "11", "12"]
+        assert progress == [11 / 13, 12 / 13, 1]
+        assert json.loads(path.read_text("utf-8"))["sentences"][-1]["translation"] == "PT 12"
+
+
 def test_organize_renames_reorders_and_moves_lessons():
     import json
     import app

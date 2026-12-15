@@ -1,10 +1,12 @@
 """Servidor local: recebe os vídeos, processa um por vez e entrega a interface."""
 import hashlib
 import json
+import logging
 import queue
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -13,7 +15,7 @@ import traceback
 import urllib.request
 import uuid
 import webbrowser
-from typing import Annotated
+from typing import Annotated, Literal
 from pathlib import Path
 
 import uvicorn
@@ -38,6 +40,7 @@ FILES = re.compile(r"original\.mp4|dubbed\.mp4|(original|translated)\.vtt|transl
 RUN = {"video": process, "image": translate_images, "document": translate_document}  # o tipo de cada tarefa da fila
 
 jobs: dict[str, dict] = {}
+restore_warnings: list[str] = []
 todo: queue.Queue[str] = queue.Queue()
 saving = threading.Lock()  # o worker e a tela Organizar podem gravar o mesmo job.json
 gpu = threading.Lock()  # a placa de vídeo é uma só: tradução de vídeos e legenda ao vivo se revezam
@@ -63,10 +66,11 @@ def save_job(job):
         save(VIDEOS / job["id"] / "job.json", json.dumps(job, ensure_ascii=False))
 
 
-def enqueue(job):
+def enqueue(job, *, persist=True):
     job.update(status="queued", step="prepare", progress=0, error=None)
     jobs[job["id"]] = job
-    save_job(job)
+    if persist:
+        save_job(job)
     todo.put(job["id"])
     return job
 
@@ -115,27 +119,75 @@ def worker():
                 traceback.print_exc()
                 job.update(status="error", error=f"Esta etapa falhou. Tente de novo. Detalhe técnico: {str(e)[:300]}")
         if video_id in jobs:
-            save_job(job)
+            try:
+                save_job(job)
+            except OSError:
+                logging.exception("Falha ao salvar a tarefa %s", video_id)
+                job.update(status="error", error="Não foi possível salvar a tarefa. Confira o espaço e as permissões da pasta videos.")
         else:
             shutil.rmtree(VIDEOS / video_id, ignore_errors=True)
 
 
+class SavedJob(BaseModel, strict=True, allow_inf_nan=False):
+    id: str
+    name: str
+    target: str
+    kind: Literal["video", "image", "document"] = "video"
+    status: Literal["queued", "processing", "ready", "error"]
+    created: float
+    course: str = ""
+    order: int = 0
+    voice: str = ""
+    ext: str = ""
+    pages: int = 1
+    duration: float = 0
+    progress: float = 0
+
+
+def read_job(folder):
+    job = json.loads((folder / "job.json").read_text("utf-8"))
+    saved = SavedJob.model_validate(job)
+    # Campos extras também vão para a resposta JSON da lista inteira.
+    json.dumps(job, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    if saved.id != folder.name or saved.target not in LANGUAGES:
+        raise ValueError("Identificador ou idioma inválido")
+    if saved.kind == "video" and saved.voice not in ("f", "m"):
+        raise ValueError("Voz inválida")
+    if saved.kind == "document" and saved.ext not in DOCUMENTS:
+        raise ValueError("Formato inválido")
+    # Preserva os campos específicos de cada etapa e aceita aulas anteriores às playlists.
+    job.setdefault("course", saved.course)
+    job.setdefault("order", saved.order)
+    return job
+
+
 def restore():
-    """Recarrega a lista, retoma o que estava na fila e apaga sobras de envios interrompidos."""
+    """Retoma tarefas válidas sem apagar nem regravar arquivos durante a leitura."""
     VIDEOS.mkdir(exist_ok=True)
+    restore_warnings.clear()
     saved = []
     for folder in VIDEOS.iterdir():
-        if (folder / "job.json").exists():
-            job = json.loads((folder / "job.json").read_text("utf-8"))
-            job.setdefault("course", "")  # aulas de antes dos cursos
-            job.setdefault("order", 0)
-            saved.append(job)
-        else:
-            shutil.rmtree(folder, ignore_errors=True)
+        try:
+            info = folder.lstat()
+            linked = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            if not stat.S_ISDIR(info.st_mode) or linked:
+                continue
+            if not (folder / "job.json").exists() and not re.fullmatch(r"[a-f0-9]{32}", folder.name):
+                continue
+            saved.append(read_job(folder))
+        except (OSError, ValueError, RecursionError, OverflowError) as exc:
+            restore_warnings.append(folder.name)
+            logging.warning("Falha ao carregar %s: %s", folder, exc)
     for job in sorted(saved, key=lambda j: j["created"]):
-        jobs[job["id"]] = job
-        if job["status"] not in ("ready", "error"):
-            enqueue(job)
+        if job["status"] in ("ready", "error"):
+            jobs[job["id"]] = job
+        else:
+            enqueue(job, persist=False)
+
+
+@app.get("/api/restore-warnings")
+def recovery_warnings():
+    return restore_warnings
 
 
 @app.get("/")

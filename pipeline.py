@@ -364,9 +364,14 @@ def translate_plain(text, source, target):
     return translation
 
 
-def translate(sentences, target, progress):
+def translate(data, target, transcript, progress):
+    sentences = data["sentences"]
     for i, s in enumerate(sentences):
+        if "translation" in s:
+            continue
         s["translation"] = translate_line(s["text"], sentences[max(0, i - 4):i], target)
+        if (i + 1) % 10 == 0 or i + 1 == len(sentences):
+            save(transcript, json.dumps(data, ensure_ascii=False))
         progress((i + 1) / len(sentences))
 
 
@@ -564,9 +569,9 @@ def process(folder, job, report):
         raise UserError(f"A fala desse vídeo já está em {LANGUAGES[language][0].lower()}. Envie de novo e escolha outro idioma.")
 
     if "translation" not in sentences[-1]:
-        report("translate", 0)
-        translate(sentences, job["target"], lambda f: report("translate", f))
-        save(transcript, json.dumps(data, ensure_ascii=False))
+        done = sum("translation" in s for s in sentences)
+        report("translate", done / len(sentences))
+        translate(data, job["target"], transcript, lambda f: report("translate", f))
     write_subtitles(sentences, "text", language, folder / "original.vtt")
 
     report("speak", 0)

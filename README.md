@@ -14,7 +14,9 @@ Traduz aulas, quadrinhos e livros para outro idioma. O menu inicial leva a cada 
    Em **Editar playlist**, na lista lateral, você renomeia a playlist e os vídeos, muda a ordem, move vídeos entre playlists, adiciona mais vídeos ou exclui a playlist.
 3. Quando terminar, assista ali mesmo, alternando voz e legenda, ou baixe o MP4 dublado e a legenda SRT. Cada aula continua de onde você parou. Na tela do vídeo, **Renomear ou mover** troca o nome ou a playlist, e **Excluir vídeo** apaga a tradução. Clique com o botão direito em um vídeo ou playlist da lista lateral para ver os atalhos: mover para outra playlist com um clique, renomear, mudar a ordem, baixar e excluir. No teclado, F2 renomeia o vídeo ou a playlist em foco, e Alt+↑ e Alt+↓ mudam a ordem.
 
-Se fechar o programa no meio, ele continua de onde parou na próxima vez.
+Ao reabrir o programa, a fila retoma as tarefas pendentes. Durante a tradução de um vídeo, o programa salva o texto a cada 10 frases e ao concluir a etapa. Se houver uma interrupção, ele pode precisar traduzir novamente até 9 frases.
+
+Se uma tarefa não puder ser carregada, a tela inicial mostra as pastas afetadas. As demais tarefas continuam disponíveis. O programa preserva as pastas sem `job.json` ou com dados inválidos em `videos/`, inclusive envios interrompidos. Confira o conteúdo antes de remover sobras manualmente.
 
 ## Traduzir ao vivo
 

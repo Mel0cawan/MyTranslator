@@ -223,6 +223,11 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
   <section id="home">
     <h1>MyTranslator</h1>
     <p>Escolha como traduzir.</p>
+    <details id="restore-warning" hidden>
+      <summary></summary>
+      <p>Os arquivos foram preservados. Confira o job.json nas pastas abaixo, dentro de videos/, e reinicie o MyTranslator após a correção.</p>
+      <ul class="notice"></ul>
+    </details>
     <nav id="modes" aria-label="Formas de traduzir">
       <a href="#videos" class="board mode">
         <h2>Traduzir vídeos</h2>
@@ -1166,6 +1171,14 @@ addEventListener("hashchange", route);
   tidy();
   await refresh();
   playlistChanged();
+  const skipped = await api("restore-warnings");
+  if (skipped.length) {
+    const warning = $("#restore-warning");
+    warning.querySelector("summary").textContent = skipped.length === 1
+      ? "Uma tarefa não pôde ser carregada." : `${skipped.length} tarefas não puderam ser carregadas.`;
+    warning.querySelector("ul").replaceChildren(...skipped.map(name => el("li", {}, name)));
+    warning.hidden = false;
+  }
 })();
 </script>
 </body>
