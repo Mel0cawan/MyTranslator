@@ -1,11 +1,15 @@
 # MyTranslator
 
-Traduz aulas, quadrinhos e livros para outro idioma. O menu inicial leva a cada forma de traduzir, e **← Início** volta para ele:
+Traduz aulas, quadrinhos e livros para outro idioma. Use a barra superior para alternar entre as telas ou voltar ao **Início**.
 
 - **Traduzir vídeos**: arquivos e links viram vídeos com legenda e voz dublada.
 - **Traduzir ao vivo**: legenda na hora o som de um programa, para aulas que não dá para baixar.
 - **Traduzir imagens**: tirinhas, quadrinhos e mangá com a tradução escrita dentro dos balões.
 - **Traduzir documentos**: livros e textos em PDF, EPUB, Word ou .txt, devolvidos no mesmo formato.
+
+Em **Minhas traduções**, os trabalhos em andamento aparecem primeiro. Os demais ficam em ordem de envio, do mais recente ao mais antigo. Busque pelo nome, playlist, tipo ou idioma, com ou sem acentos. Use o filtro para ver tarefas em andamento, concluídas ou com erro. Selecione uma linha para abrir o vídeo, ver a imagem ou localizar o arquivo e suas ações.
+
+O botão de lua ou sol alterna entre os temas claro e escuro. A preferência fica salva no navegador.
 
 ## Usar
 
@@ -90,6 +94,7 @@ Imagens, documentos e vídeos usam a mesma fila e a mesma placa de vídeo: um es
 - `app.py`: servidor local e fila. `index.html`: interface.
 - `videos/`: cópias dos vídeos, imagens e documentos, e os resultados. Excluir na tela libera o espaço.
 - Testes: `.venv\Scripts\python test_pipeline.py`
+- Teste opcional da interface com Edge e Playwright para Python instalado separadamente — `python check_ui.py`. O teste intercepta as requisições e usa dados simulados, sem iniciar o servidor ou acessar a biblioteca real.
 
 ## Desempenho e memória
 

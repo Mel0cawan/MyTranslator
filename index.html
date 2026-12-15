@@ -14,7 +14,7 @@
 }
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
-body { display: grid; grid-template-columns: 300px 1fr; min-height: 100vh; background: var(--parede); color: var(--tinta); font: 15px/1.5 var(--texto); }
+body { display: grid; grid-template-columns: 300px minmax(0,1fr); grid-template-rows:auto 1fr; min-height: 100vh; background: var(--parede); color: var(--tinta); font: 15px/1.5 var(--texto); }
 button, input, select { font: inherit; color: inherit; }
 button, a, label { cursor: pointer; }
 :focus-visible { outline: 3px solid var(--amarelo); outline-offset: 2px; box-shadow: 0 0 0 6px var(--lousa-funda); }
@@ -122,22 +122,12 @@ video::cue { background: rgb(0 0 0 / .78); color: #fff; }
 #lessons li::before { content: counter(video); text-align: right; font-family: var(--titulo); color: var(--giz-apagado); }
 
 /* menu inicial: cada forma de traduzir é um modo, e só o modo aberto aparece */
-body:not([data-mode=videos]) { grid-template-columns: 1fr; }
+body:not([data-mode=videos]) { grid-template-columns: minmax(0,1fr); }
 body:not([data-mode=videos]) :is(aside, #page-new, #page-playlist, #page-work, #page-play),
 body:not([data-mode=home]) #home, body:not([data-mode=live]) #page-live,
 body:not([data-mode=images]):not([data-mode=documents]) #page-files { display: none !important; }
-#home { max-width: 980px; min-height: calc(100vh - 80px); align-content: center; gap: 28px; }
-#home h1 { font-size: 34px; }
-#home > p { color: var(--tinta-fraca); font-size: 17px; margin-top: -18px; }
-#modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr)); gap: 20px; }
-.mode { display: grid; grid-template-rows: auto 1fr auto; gap: 10px; min-height: 230px; padding: 28px 32px; text-decoration: none; transition: transform .15s; }
-.mode:hover { transform: translateY(-3px); box-shadow: inset 0 -5px 0 var(--amarelo); }
-.mode h2 { font-size: 30px; }
-.mode p { color: var(--giz-apagado); max-width: 42ch; }
-.mode small { font: 600 15px var(--titulo); color: var(--amarelo); }
-.mode small:empty { display: none; }
+
 .back { justify-self: start; padding: 4px 0; color: var(--tinta-fraca); }
-aside .back { margin: -12px 12px 0; }
 
 /* traduzir ao vivo */
 #live { padding: 28px clamp(20px, 3vw, 36px); display: grid; gap: 22px; }
@@ -195,7 +185,7 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
 #tip { margin-top: auto; padding: 0 12px; font-size: 13px; color: var(--tinta-fraca); }
 
 @media (max-width: 800px) {
-  body { grid-template-columns: 1fr; }
+  body[data-mode=videos] { grid-template-columns:minmax(0,1fr); grid-template-rows:auto auto 1fr; }
   aside { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--linha); padding: 16px 8px; gap: 12px; }
   #list { max-height: 180px; }
   #steps { grid-template-columns: 1fr; }
@@ -203,13 +193,146 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
   #lessons select { grid-column: 2 / -1; grid-row: 2; }
   #viewer-body, #uploads li { grid-template-columns: 1fr; }
 }
+/* Navegação, temas e biblioteca */
+:root {
+  --parede:#f5f8f7; --folha:white; --tinta:#142e2a; --tinta-fraca:#546a66;
+  --linha:#dbe5e2; --accent:#086751; --soft:#daf3ea; --titulo:"Segoe UI Variable Display","Segoe UI",sans-serif;
+  --lousa:#124c41; --lousa-funda:#09382f; --giz:#fff; --giz-apagado:#c6e2d9;
+}
+:root.dark {
+  color-scheme:dark; --parede:#101b1a; --folha:#192826; --tinta:#eef6f4; --tinta-fraca:#aec5c0;
+  --linha:#334844; --accent:#88e2c4; --soft:#23493f; --erro:#ffa799;
+}
+.top { grid-column:1/-1; display:flex; align-items:center; justify-content:space-between; gap:18px; padding:0 clamp(20px,4vw,70px); border-bottom:1px solid var(--linha); background:var(--folha); }
+.top a { text-decoration:none; color:inherit; }
+.brand { display:flex; gap:10px; align-items:center; font:700 21px var(--titulo); letter-spacing:-.7px; }
+.top nav { display:flex; gap:clamp(12px,2.4vw,38px); color:var(--tinta-fraca); margin-right:8vw; }
+.top nav a { display:flex; align-items:center; height:72px; font-weight:600; border-block:3px solid transparent; }
+.top nav a[aria-current] { color:var(--accent); border-bottom-color:currentColor; }
+.top nav a:hover { color:var(--accent); }
+#theme { background:none; border:1px solid var(--linha); border-radius:50%; display:grid; place-items:center; width:38px; height:38px; }
+#theme:hover { background:var(--soft); }
+.dark #theme svg>path, :root:not(.dark) #theme g { display:none; }
+#home { max-width:1120px; gap:26px; padding-top:clamp(0px,2vh,26px); }
+#home h1 { font-size:clamp(27px,3vw,38px); letter-spacing:-1.3px; }
+h2 { letter-spacing:-.6px; }
+#modes { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:18px; }
+.video { --tone:#cdf3e4; --ink:#086751; }
+.live { --tone:#ffdfd2; --ink:#913824; }
+.image { --tone:#e6e1ff; --ink:#584499; }
+.document { --tone:#ffedbc; --ink:#764406; }
+.mode { display:flex; flex-direction:column; border-radius:18px; border:1px solid var(--linha); color:inherit; text-decoration:none; overflow:hidden; background:var(--folha); padding-bottom:18px; transition:box-shadow .18s,border-color .18s; }
+.mode:hover { border-color:var(--accent); box-shadow:0 6px 16px #163c3214; }
+.mode svg { width:100%; background:var(--tone); stroke-linecap:round; }
+.mode h2 { font-size:21px; margin:18px 19px 6px; display:flex; justify-content:space-between; }
+.mode h2::after { content:"↗"; color:var(--accent); font-size:19px; }
+.mode p { color:var(--tinta-fraca); margin:0 19px 12px; font-size:14px; flex:1; }
+.mode small { margin:0 19px; font-weight:600; color:var(--accent); }
+.mode small:empty { display:none; }
+#library { margin-top:14px; min-width:0; }
+.tools { display:flex; align-items:center; gap:12px; margin-bottom:16px; flex-wrap:wrap; }
+.tools h2 { margin-right:auto; font-size:23px; }
+.search, #filter { background:var(--folha); color:var(--tinta-fraca); border:1px solid var(--linha); display:flex; gap:8px; align-items:center; border-radius:10px; padding:0 12px; height:40px; font-size:14px; }
+.search input { border:0; background:none; min-width:0; width:200px; color:var(--tinta); }
+.search input::placeholder { color:var(--tinta-fraca); }
+.search:focus-within { outline:2px solid var(--accent); }
+.search input:focus-visible { box-shadow:none; outline:none; }
+#recent { margin:0; padding:0; list-style:none; border-radius:14px; background:var(--folha); border:1px solid var(--linha); }
+#recent:empty, #no-results:empty { display:none; }
+#recent li+li { border-top:1px solid var(--linha); }
+.entry { border:none; background:none; width:100%; display:grid; grid-template-columns:40px minmax(0,1fr) 145px 120px 18px; gap:16px; padding:14px 20px; text-align:left; align-items:center; border-radius:12px; }
+.entry:hover, #uploads li:focus { background:var(--soft); }
+.entry::after { content:"›"; font-size:23px; color:var(--tinta-fraca); }
+.entry svg { padding:9px; width:40px; height:40px; border-radius:11px; background:var(--tone); color:var(--ink); }
+.entry b, .entry small { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.entry small, .entry time { color:var(--tinta-fraca); font-size:13px; }
+.entry .state { font-size:13px; font-weight:600; display:flex; align-items:center; gap:7px; color:var(--accent); }
+.entry .state::before { content:""; width:7px; height:7px; background:currentColor; border-radius:50%; }
+.entry .error, #library-error { color:var(--erro); }
+.entry .queued { color:var(--tinta-fraca); }
+.entry .processing { color:#3058ad; }
+.dark .entry .processing { color:#a3c8ff; }
+#no-results, #restore-warning { border:1px dashed var(--linha); border-radius:12px; padding:24px; color:var(--tinta-fraca); text-align:center; }
+#restore-warning { text-align:left; background:var(--folha); }
+#more { display:block; margin:18px auto; }
+aside { height:calc(100vh - 73px); min-width:0; }
+aside h1 { letter-spacing:-.5px; }
+main>section { min-width:0; grid-template-columns:minmax(0,1fr); }
+.primary { background:#086751; color:white; font-size:15px; }
+.primary:hover { background:#075542; }
+.board { background:var(--folha); color:var(--tinta); border:1px solid var(--linha); border-radius:16px; --giz-apagado:var(--tinta-fraca); --giz:var(--tinta); --amarelo:var(--accent); --lousa-funda:var(--parede); --erro-na-lousa:var(--erro); }
+.board input:not([type=radio]), .board select, dialog input, dialog select { border:1px solid var(--linha); color:var(--tinta); background:var(--parede); max-width:100%; }
+.ghost, .icon { color:var(--accent); border:1px solid var(--linha); font-weight:600; }
+.ghost:hover, .icon:hover { background:var(--soft); color:var(--accent); border-color:var(--accent); }
+.choice { font-size:16px; font-weight:600; }
+.choice:has(:checked) { color:var(--accent); }
+#add-steps>li::before { font-size:16px; background:var(--soft); border-radius:10px; display:grid; place-items:center; height:34px; }
+#add-steps>li, #items li { grid-template-columns:2.2rem minmax(0,1fr); }
+#items li { grid-template-columns:1.6em minmax(0,1fr) 40px; }
+#uploads .bar i, .bar i { background:var(--accent); }
+#page-blocks .where-tag { color:var(--accent); }
+#live-lines li, #add-steps>li+li { border-top:1px solid var(--linha); padding-top:20px; }
+#files-add, #live, #add, #work, #organize { grid-template-columns:minmax(0,1fr); }
+#files-add { border:2px dashed var(--linha); }
+#files-add.over, #add.over { background:var(--soft); }
+button:disabled { cursor:default; }
+:focus-visible { outline:3px solid var(--accent); outline-offset:3px; box-shadow:none; }
+@media(max-width:960px){
+  #modes { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .mode svg { max-height:155px; }
+  .top nav { margin-right:0; }
+  .entry { grid-template-columns:40px minmax(0,1fr) 130px 18px; }
+  .entry time { display:none; }
+  .tools h2 { width:100%; }
+}
+@media(max-width:800px){
+  .top { flex-wrap:wrap; padding-top:13px; gap:4px; }
+  .top nav { order:3; width:100%; justify-content:space-between; gap:10px; overflow:auto; }
+  .top nav a { height:48px; white-space:nowrap; font-size:14px; }
+  aside { height:auto; }
+  #tip { display:none; }
+  #list { max-height:158px; }
+  .start { grid-template-columns:1fr 1fr; margin:0; }
+  #lessons li { grid-template-columns:1.3em minmax(0,1fr) auto auto; }
+  #uploads li { grid-template-columns:minmax(0,1fr); }
+}
+@media(max-width:560px){
+  main { padding:22px 14px; }
+  .top { padding-inline:14px; }
+  .top nav a { font-size:13px; }
+  #modes { gap:10px; }
+  .mode { border-radius:13px; padding-bottom:12px; }
+  .mode h2 { font-size:17px; margin:12px 11px 5px; }
+  .mode h2::after { display:none; }
+  .mode p, .mode small { font-size:13px; margin:0 11px; }
+  .mode small:not(:empty) { margin-top:8px; }
+  .mode svg { height:auto; }
+  .tools { gap:8px; }
+  .search { flex:1; min-width:120px; }
+  .search input { width:100%; }
+  #filter { max-width:135px; }
+  .entry { grid-template-columns:34px minmax(0,1fr) 14px; gap:4px 10px; padding:12px; }
+  .entry svg { width:34px; height:34px; grid-row:span 2; }
+  .entry .state { grid-column:2; }
+  .entry::after { grid-column:3; grid-row:1/3; }
+  #add, #live, #files-add, #organize { padding:18px 14px; }
+  #add-steps>li { grid-template-columns:minmax(0,1fr); }
+  #add-steps>li::before { display:none; }
+  .row, .field, .actions { min-width:0; max-width:100%; gap:10px; }
+  #live-program { max-width:100%; }
+  .start button { padding:9px 5px; font-size:14px; }
+}
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body data-mode="home">
+<header class="top">
+  <a href="#" class="brand"><svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#086751"/><path d="M8 12h15m-8-4v4m5 0q-1 9-11 13m3-9q1 4 6 7" stroke="white" fill="none" stroke-width="2.4" stroke-linecap="round"/><path d="m19 31 6-15 6 15m-9-5h6" stroke="#ffdf77" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>MyTranslator</a>
+  <nav aria-label="Navegação principal"><a href="#">Início</a><a href="#videos">Vídeos</a><a href="#ao-vivo">Ao vivo</a><a href="#imagens">Imagens</a><a href="#documentos">Documentos</a></nav>
+  <button id="theme" aria-label="Tema escuro" aria-pressed="false" title="Alternar tema"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z"/><g><circle cx="12" cy="12" r="4"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></g></svg></button>
+</header>
 <aside>
-  <a href="#" class="plain back">← Início</a>
-  <h1>MyTranslator</h1>
+  <h1>Minha videoteca</h1>
   <div class="start">
     <button id="new" class="primary">Traduzir vídeos</button>
     <button id="create" class="ghost">Nova playlist</button>
@@ -221,35 +344,64 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
 
 <main>
   <section id="home">
-    <h1>MyTranslator</h1>
-    <p>Escolha como traduzir.</p>
+    <h1>O que você quer traduzir?</h1>
     <details id="restore-warning" hidden>
       <summary></summary>
       <p>Os arquivos foram preservados. Confira o job.json nas pastas abaixo, dentro de videos/, e reinicie o MyTranslator após a correção.</p>
       <ul class="notice"></ul>
     </details>
     <nav id="modes" aria-label="Formas de traduzir">
-      <a href="#videos" class="board mode">
-        <h2>Traduzir vídeos</h2>
-        <p>Arquivos e links do YouTube viram vídeos dublados e legendados, organizados em playlists.</p>
-        <small id="videos-state"></small>
+      <a href="#videos" class="mode video">
+        <svg viewBox="0 0 250 125" aria-hidden="true">
+          <path d="M0 98Q54 24 136 46T250 14V125H0" fill="#9fdfc6"/>
+          <g transform="rotate(-6 125 68)"><rect x="63" y="23" width="128" height="86" rx="10" fill="#074c40"/>
+          <rect x="58" y="17" width="128" height="86" rx="10" fill="#fff"/><rect x="65" y="24" width="114" height="61" rx="5" fill="#16856d"/>
+          <circle cx="122" cy="54" r="19" fill="#ffe07d"/><path d="M117 44v20l16-10z" fill="#094b40"/><path d="M67 94H175" stroke="#d1dedb" stroke-width="4"/><path d="M67 94h52" stroke="#14866e" stroke-width="4"/><circle cx="118" cy="94" r="4" fill="#095245"/></g>
+          <rect x="151" y="73" width="55" height="29" rx="6" fill="#ffc552"/><path d="M161 84h35m-35 7h23" stroke="#613f14" stroke-width="3.5"/>
+        </svg>
+        <h2>Vídeos</h2><p>Duble e legende vídeos de arquivos ou links.</p><small id="videos-state"></small>
       </a>
-      <a href="#ao-vivo" class="board mode">
-        <h2>Traduzir ao vivo</h2>
-        <p>Para aulas que não dá para baixar, como as da Udemy: ouve o som de um programa e mostra a tradução na hora.</p>
-        <small id="live-state"></small>
+      <a href="#ao-vivo" class="mode live">
+        <svg viewBox="0 0 250 125" aria-hidden="true">
+          <circle cx="125" cy="62" r="86" fill="#ffc7b3"/><circle cx="125" cy="62" r="61" fill="#ffb199"/>
+          <path d="M22 55v14m11-26v38m11-53v68m11-52v36m11-30v24m11-41v58m96-52v46m11-57v68m11-45v22m11-36v50m11-40v30m11-22v14" stroke="#b73c29" stroke-width="6"/>
+          <rect x="90" y="19" width="75" height="81" rx="26" fill="#833327"/><rect x="86" y="15" width="75" height="81" rx="26" fill="#fffaf2"/>
+          <rect x="112" y="28" width="23" height="37" rx="12" fill="#d94e38"/><path d="M104 52a19.5 19.5 0 0 0 39 0m-19.5 20v11m-10 0h20" stroke="#823224" stroke-width="4" fill="none"/>
+          <circle cx="156" cy="26" r="12" fill="#fffaf2"/><circle cx="156" cy="26" r="8" fill="#e74023"/>
+        </svg>
+        <h2>Ao vivo</h2><p>Veja legendas enquanto ouve o áudio de um programa.</p><small id="live-state"></small>
       </a>
-      <a href="#imagens" class="board mode">
-        <h2>Traduzir imagens</h2>
-        <p>Tirinhas, quadrinhos e mangá: acha cada balão, traduz e escreve a tradução no lugar do texto original.</p>
-        <small id="images-state"></small>
+      <a href="#imagens" class="mode image">
+        <svg viewBox="0 0 250 125" aria-hidden="true">
+          <path d="M0 15l139 60L250 8v117H0" fill="#c8befa"/>
+          <g transform="rotate(7 130 55)"><rect x="65" y="18" width="125" height="88" rx="7" fill="#463784"/><rect x="60" y="13" width="125" height="88" rx="7" fill="white"/>
+          <rect x="67" y="20" width="111" height="74" rx="3" fill="#a59bf3"/><circle cx="91" cy="42" r="12" fill="#ffe18c"/><path d="M67 82l30-24 17 13 29-31 35 38v16H67" fill="#5c4eb1"/><path d="M67 87l27-9 20 5 32-13 32 11v13H67" fill="#352c74"/></g>
+          <path d="M157 14h39a13 13 0 0 1 13 13v13a13 13 0 0 1-13 13h-19l-15 13 2-13h-7a13 13 0 0 1-13-13V27a13 13 0 0 1 13-13" fill="#fff"/>
+          <path d="M157 29h39m-39 9h25" stroke="#514393" stroke-width="4"/>
+        </svg>
+        <h2>Imagens</h2><p>Traduza quadrinhos, mangás e textos em fotos.</p><small id="images-state"></small>
       </a>
-      <a href="#documentos" class="board mode">
-        <h2>Traduzir documentos</h2>
-        <p>Livros e textos em PDF, EPUB, Word ou .txt, traduzidos parágrafo por parágrafo e devolvidos no mesmo formato.</p>
-        <small id="documents-state"></small>
+      <a href="#documentos" class="mode document">
+        <svg viewBox="0 0 250 125" aria-hidden="true">
+          <path d="M0 34Q62 93 125 55T250 63V125H0" fill="#ffda82"/>
+          <g transform="rotate(-12 124 70)"><rect x="75" y="15" width="80" height="102" rx="6" fill="#9d5616"/><rect x="71" y="11" width="80" height="102" rx="6" fill="#e4932f"/><path d="M81 12v99" stroke="#b66420" stroke-width="3"/></g>
+          <g transform="rotate(8 135 62)"><path d="M101 10h62l20 20v79h-82z" fill="#fff"/><path d="M163 10v20h20" fill="#edab37"/>
+          <path d="M115 32h33" stroke="#975319" stroke-width="6"/><path d="M115 47h54m-54 11h54m-54 11h42m-42 11h50m-50 11h24" stroke="#dbb37c" stroke-width="4"/></g>
+          <path d="M151 77h24v44l-12-9-12 9z" fill="#096858"/>
+        </svg>
+        <h2>Documentos</h2><p>Traduza PDF, EPUB, Word e TXT no formato original.</p><small id="documents-state"></small>
       </a>
     </nav>
+    <section id="library" aria-labelledby="library-title">
+      <div class="tools"><h2 id="library-title">Minhas traduções</h2>
+        <label class="search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="search" aria-label="Buscar por nome ou playlist" placeholder="Buscar traduções"></label>
+        <select id="filter" aria-label="Filtrar por situação"><option value="">Todas</option><option value="busy">Em andamento</option><option value="ready">Concluídas</option><option value="error">Com erro</option></select>
+      </div>
+      <p id="library-error" role="alert" hidden></p>
+      <ol id="recent"></ol>
+      <p id="no-results" role="status"></p>
+      <button class="ghost" id="more" hidden>Mostrar mais</button>
+    </section>
   </section>
 
   <section id="page-new">
@@ -305,10 +457,9 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
   </section>
 
   <section id="page-live">
-    <a href="#" class="plain back">← Início</a>
     <h2>Traduzir ao vivo</h2>
     <div id="live" class="board">
-      <p class="help">Assista à aula em outro programa ou site, como a Udemy no navegador: o MyTranslator ouve o som do programa escolhido e mostra a tradução numa janela que fica na frente de tudo, alguns segundos depois da fala, sem gravar nem baixar nada.</p>
+      <p class="help">Escolha o programa que está tocando a aula. A tradução aparece em uma janela flutuante alguns segundos depois da fala. O áudio não é gravado.</p>
       <div class="row">
         <label class="field">Ouvir <select id="live-program"></select></label>
         <label class="field">Traduzir para <select id="live-target"></select></label>
@@ -327,7 +478,6 @@ dialog .danger { background: var(--erro); color: #fff; border: 0; border-radius:
   </section>
 
   <section id="page-files">
-    <a href="#" class="plain back">← Início</a>
     <h2 id="files-title"></h2>
     <div id="files-add" class="board">
       <p id="files-help" class="help"></p>
@@ -475,11 +625,16 @@ async function refresh() {
   clearTimeout(timer);
   try {
     const all = await api("videos");  // vídeos, imagens e documentos dividem a mesma fila
+    $("#library-error").hidden = true;
     videos = all.filter(j => (j.kind ?? "video") === "video");
     uploads = all.filter(j => (j.kind ?? "video") !== "video");
     render();
     renderFiles();
-  } catch (e) { $("#notice").textContent = $("#files-notice").textContent = e.message; }
+    renderLibrary();
+  } catch (e) {
+    $("#library-error").hidden = false;
+    $("#library-error").textContent = $("#notice").textContent = $("#files-notice").textContent = e.message;
+  }
   if ([...videos, ...uploads].some(busy)) timer = setTimeout(refresh, 1000);
 }
 
@@ -1012,12 +1167,12 @@ $("#rename-playlist form").onsubmit = async e => {
 const FILE_MODES = {
   images: {
     kind: "image", title: "Traduzir imagens", accept: "image/*,.zip,.cbz,.pdf",
-    help: "Tirinhas, quadrinhos e mangá. O programa acha cada balão, lê o texto, traduz lembrando dos balões anteriores e escreve a tradução no lugar do original. Envie imagens soltas (várias juntas viram um capítulo, na ordem dos nomes), um .cbz ou .zip de páginas, ou um PDF escaneado.",
+    help: "Envie imagens, um arquivo CBZ ou ZIP ou um PDF escaneado. As imagens enviadas juntas formam um capítulo na ordem dos nomes dos arquivos.",
     hint: "ou arraste para esta tela, ou cole uma imagem com Ctrl+V",
   },
   documents: {
     kind: "document", title: "Traduzir documentos", accept: ".pdf,.epub,.docx,.txt",
-    help: "Livros e textos em PDF, EPUB, Word (.docx) ou texto (.txt). A tradução vai parágrafo por parágrafo, lembrando dos anteriores para manter nomes e termos iguais, e volta no mesmo formato. No PDF, cada parágrafo fica no mesmo lugar da página, com as figuras.",
+    help: "Envie um PDF com texto selecionável, EPUB, DOCX ou TXT. Você recebe a tradução no mesmo formato. Para um PDF escaneado, use Imagens.",
     hint: "ou arraste para esta tela",
   },
 };
@@ -1057,7 +1212,7 @@ function renderFiles() {
     if (f.status === "ready" && f.ext === ".pdf" && f.kind === "document") actions.append(el("a", { className: "plain", href: `/api/videos/${f.id}/translated.pdf`, target: "_blank" }, "Abrir"));
     if (f.status === "error") actions.append(el("button", { id: "retry-" + f.id, className: "primary", onclick: async () => { await api(`videos/${f.id}/retry`, { method: "POST" }).catch(() => {}); refresh(); } }, "Tentar de novo"));
     actions.append(el("button", { id: "delete-" + f.id, className: "plain delete", onclick: () => removeUpload(f) }, busy(f) ? "Cancelar" : "Excluir"));
-    const item = el("li", {}, el("div", {}, el("b", {}, f.name), el("small", { className: f.status }, fileState(f))), actions);
+    const item = el("li", {id:"upload-" + f.id, tabIndex:-1}, el("div", {}, el("b", {}, f.name), el("small", { className: f.status }, fileState(f))), actions);
     if (f.status === "processing") {
       const fill = el("i");
       fill.style.width = f.progress * 100 + "%";
@@ -1065,7 +1220,7 @@ function renderFiles() {
     }
     return item;
   }));
-  if (focused?.match(/^(open|retry|delete)-/)) document.getElementById(focused)?.focus();
+  if (focused?.match(/^(open|retry|delete|upload)-/)) document.getElementById(focused)?.focus({preventScroll:true});
 }
 
 async function removeUpload(f) {
@@ -1101,7 +1256,8 @@ addEventListener("paste", e => {  // uma tirinha copiada de um site
 
 async function openViewer(id) {
   const saved = await api(`videos/${id}/pages.json`).catch(() => null);
-  if (!saved) return;
+  if (document.body.dataset.mode !== "images") return;
+  if (!saved) { $("#files-notice").textContent = "Não foi possível abrir a imagem. Tente novamente."; return; }
   viewing = { id, page: 1, count: saved.count, blocks: saved.pages };
   renderFiles();
   showPage();
@@ -1141,9 +1297,96 @@ addEventListener("keydown", e => {  // ← e → passam as páginas
 
 // ---------- menu inicial: cada endereço (#videos, #ao-vivo, #imagens, #documentos) abre uma forma de traduzir; Alt+← volta ----------
 
+// Biblioteca local
+const homeLinks = {video:"#videos", document:"#documentos", image:"#imagens"};
+const typeNames = {video:"Vídeo", image:"Imagem", document:"Documento"};
+const statusNames = {ready:"Concluída", queued:"Na fila", error:"Com erro", processing:"Traduzindo"};
+const dateFormat = new Intl.DateTimeFormat("pt-BR", {day:"numeric", month:"short", year:"numeric"});
+const normalizeSearch = s => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+let limit = 8, pendingJob = null;
+
+function setTheme(dark) {
+  document.documentElement.classList.toggle("dark", dark);
+  $("#theme").setAttribute("aria-pressed", dark);
+}
+setTheme(localStorage.getItem("theme") === "dark");
+$("#theme").onclick = () => {
+  const dark = !document.documentElement.classList.contains("dark");
+  setTheme(dark);
+  localStorage.setItem("theme", dark ? "dark" : "light");
+};
+
+function itemIcon(kind) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const paths = {
+    video:"M4 4h16v16H4z M10 9l5 3-5 3z",
+    image:"M3 3h18v18H3z M3 17l5-5 4 4 5-7 4 6 M8 8h1",
+    document:"M5 2h10l4 4v16H5z M14 2v5h5 M9 12h6m-6 4h6"
+  };
+  svg.innerHTML = '<path d="' + paths[kind] + '" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" fill="none"/>';
+  return svg;
+}
+
+function renderLibrary() {
+  if (document.body.dataset.mode !== "home") return;
+  const query = normalizeSearch($("#search").value.trim()), filter = $("#filter").value;
+  const all = [...videos, ...uploads];
+  const matches = all.filter(j => (!filter || (filter === "busy" ? busy(j) : j.status === filter))
+    && normalizeSearch([j.name, j.course, typeNames[j.kind || "video"], languages[j.target]].join(" ")).includes(query))
+    .sort((a,b) => Number(busy(b)) - Number(busy(a)) || b.created - a.created);
+  const focused = document.activeElement?.id;
+  $("#recent").replaceChildren(...matches.slice(0, limit).map(j => {
+    const kind = j.kind || "video", date = new Date(j.created * 1000);
+    const label = [typeNames[kind], j.course, languages[j.target]].filter(Boolean).join(" · ");
+    const status = j.status === "processing"
+      ? ({prepare:"Preparando", transcribe:"Transcrevendo", read:"Lendo", translate:"Traduzindo",
+          speak:"Dublando", assemble:"Montando", draw:"Desenhando", write:"Salvando"}[j.step] || "Em andamento")
+      : statusNames[j.status];
+    const button = el("button", {id:"job-" + j.id, className:"entry " + kind, title:j.name,
+      onclick:() => { pendingJob = j; location.hash = homeLinks[kind]; }},
+      itemIcon(kind), el("span", {}, el("b", {}, j.name), el("small", {}, label)),
+      el("span", {className:"state " + j.status}, status + (j.status === "processing" ? " " + Math.round(j.progress*100) + "%" : "")),
+      el("time", {}, Number.isFinite(date.getTime()) ? dateFormat.format(date) : ""));
+    return el("li", {}, button);
+  }));
+  $("#more").hidden = matches.length <= limit;
+  $("#no-results").textContent = matches.length ? "" : all.length ? "Nenhuma tradução encontrada. Ajuste a busca ou o filtro." : "Escolha uma opção acima para iniciar sua primeira tradução.";
+  if (focused?.startsWith("job-")) document.getElementById(focused)?.focus({preventScroll:true});
+}
+$("#search").oninput = $("#filter").onchange = () => { limit = 8; renderLibrary(); };
+$("#more").onclick = () => {
+  const start = limit;
+  limit += 8;
+  renderLibrary();
+  $("#recent").children[start]?.firstChild.focus();
+};
+
+function revealJob(j) {
+  if (!j.kind || j.kind === "video") {
+    closed.delete(j.course);
+    select(j.id);
+    const title = $(j.status === "ready" ? "#page-play .name" : "#page-work .name");
+    title.tabIndex = -1;
+    title.focus();
+  } else if (j.kind === "image" && j.status === "ready") {
+    openViewer(j.id);
+  } else {
+    document.getElementById("upload-" + j.id)?.focus();
+  }
+}
+
 function route() {
   const mode = { "#videos": "videos", "#ao-vivo": "live", "#imagens": "images", "#documentos": "documents" }[location.hash] ?? "home";
   document.body.dataset.mode = mode;
+  for (const link of document.querySelectorAll(".top nav a")) {
+    if (link.hash === (mode === "home" ? "" : location.hash)) link.setAttribute("aria-current","page");
+    else link.removeAttribute("aria-current");
+  }
+  document.title = $(".top [aria-current]").textContent + " · MyTranslator";
+  window.scrollTo(0,0);
+  if (mode === "home") renderLibrary();
   if (mode !== "videos") $("#video").pause();
   if (mode === "live") loadPrograms();
   const files = FILE_MODES[mode];
@@ -1156,6 +1399,7 @@ function route() {
     $("#files-notice").textContent = "";
     renderFiles();
   }
+  if (pendingJob) { revealJob(pendingJob); pendingJob = null; }
 }
 addEventListener("hashchange", route);
 
