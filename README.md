@@ -57,7 +57,7 @@ O tradutor agrupa linhas próximas, usa até três falas anteriores como context
 
 O recurso usa a área de trabalho do Windows e uma janela transparente externa. Requer Windows 10 atualizado ou Windows 11. Em tela cheia exclusiva, em conteúdo com captura restrita ou quando outro programa impede sobreposições, a imagem pode ficar preta ou a tradução pode não aparecer.
 
-Quando o Windows informa que a imagem está indisponível ou a saída de vídeo está em uso exclusivo, o Gaming oculta as traduções e pausa a leitura. Mude o modo de exibição do jogo para **janela** ou **tela cheia sem bordas** e volte ao jogo. A leitura será retomada automaticamente. Alguns drivers não informam a exclusividade. Se o menu estiver visível mas as traduções não aparecerem, tente a mesma mudança.
+**Tela cheia exclusiva.** A [extensão opcional MyTranslator para ReShade](reshade/README.md) permite manter o jogo nesse modo em títulos compatíveis que autorizam extensões. Selecione a **janela** do jogo. Quando o Windows bloqueia a captura, o Gaming procura a extensão e mostra **ReShade ativo** ao receber imagens. Sem a extensão ou quando a imagem está indisponível, a leitura pausa. A captura normal volta automaticamente ao retornar a um modo compatível.
 
 ## Traduzir imagens
 

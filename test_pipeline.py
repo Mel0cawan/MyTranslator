@@ -1033,6 +1033,58 @@ def test_game_checks_display_ownership_and_closes_adapter():
         assert close.call_count == 4
 
 
+def test_game_reshade_pixels_ack_and_timeout():
+    import gaming_addon as addon
+    import mmap
+    import struct
+    from unittest.mock import patch
+    from PIL import Image
+    assert addon.connect({"id": "screen:1"}, "full") is None
+    with patch.object(addon, "CAPACITY", 16), patch.object(addon, "time") as clock:
+        clock.monotonic.side_effect = [2, 2.1, 2.4, 3.5]
+        data = mmap.mmap(-1, addon.HEADER + 32)
+        channel = addon.Channel(data, "bottom")
+        rect = (40, 20, 42, 22)
+        assert not channel.poll(rect) and data[44] == 1
+        data[48] = 1
+        data[64:80] = bytes([90, 54, 23, 0]) * 4
+        struct.pack_into("<3I", data, 8, 1, 2, 2)
+        channel.show(1, 0, Image.new("RGBA", (1, 1), "red"))
+        assert channel.poll(rect) and channel.frame.getpixel((0, 0)) == (23, 54, 90)
+        assert struct.unpack_from("<4I", data, 28) == (1, 0, 1, 1)
+        assert data[80:84] == bytes([255, 0, 0, 255])
+        channel.hide()
+        assert channel.poll(rect) and data[36] == 1
+        data[24] = data[20]
+        assert not channel.poll(rect) and data[36] == 0
+        channel.close()
+        assert data.closed
+
+
+def test_game_reshade_focus_and_return_to_desktop():
+    import gaming
+    from threading import Event
+    from unittest.mock import Mock, patch
+    session = gaming.Session({"id": "window:22:7"}, "pt", "full", {}, Event())
+    rect = (0, 0, 1920, 1080)
+    channel = Mock()
+    channel.poll.return_value = True
+    transitions = []
+    def pump():
+        transitions.append((session.scene, session.channel))
+        return len(transitions) < 5
+    with patch.object(gaming.win, "Overlay") as factory, \
+            patch.object(gaming.win, "bounds", side_effect=[rect, rect, None, rect]), \
+            patch.object(gaming.win, "capture_blocked", side_effect=[False, True, False]), \
+            patch.object(gaming.gaming_addon, "connect", return_value=channel), \
+            patch.object(gaming, "time") as clock, patch.object(session, "read", side_effect=lambda: session.stop.wait(2)):
+        clock.monotonic.side_effect = iter(range(50))
+        factory.return_value.__enter__.return_value.pump.side_effect = pump
+        session.run()
+    assert transitions[1:] == [(rect, None), (rect, channel), (None, None), (rect, None)]
+    channel.close.assert_called_once()
+
+
 def test_game_skips_model_loading_when_capture_is_blocked():
     import gaming
     from threading import Event

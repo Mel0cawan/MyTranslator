@@ -511,7 +511,7 @@ button:disabled { cursor:default; }
         <button class="primary" id="game-stop" type="button" hidden>Desligar tradução</button>
         <button class="ghost" id="game-refresh" type="button">Atualizar janelas</button>
       </div>
-      <div id="game-info"><strong id="game-status">Tradução desligada</strong><span id="game-detail">Use o modo janela ou tela cheia sem bordas. Em tela cheia exclusiva, a sobreposição pode não aparecer.</span></div>
+      <div id="game-info"><strong id="game-status">Tradução desligada</strong><span id="game-detail">Em tela cheia exclusiva, selecione a janela do jogo. Se o Windows bloquear a captura, jogos compatíveis podem usar a extensão opcional do MyTranslator para ReShade.</span></div>
       <p id="game-error" class="notice" role="alert"></p>
     </form>
   </section>
@@ -861,9 +861,9 @@ function renderGame() {
     reading:"Lendo a tela…", translating:"Traduzindo…", watching:"Tradução ligada", stopping:"Encerrando…"};
   $("#game-status").textContent = states[game.status] || "Tradução desligada";
   $("#game-detail").textContent = !active ? gameIdle : stopping ? "Concluindo a operação em curso." :
-    (game.status === "blocked" ? "Se estiver em tela cheia exclusiva, mude para janela ou tela cheia sem bordas. Volte ao jogo para retomar a leitura." :
+    (game.status === "blocked" ? "Use a janela do jogo com a extensão MyTranslator para ReShade em jogos compatíveis ou tente tela cheia sem bordas. Volte ao jogo para retomar." :
      game.status === "waiting" ? "Volte ao jogo para iniciar a leitura." :
-      `Textos detectados: ${game.detected} · Sobreposições: ${game.count}.`) +
+      `${game.addon ? "ReShade ativo · " : ""}Textos detectados: ${game.detected} · Sobreposições: ${game.count}.`) +
     (game.hotkey ? " Ctrl+Alt+F8 desliga a tradução." : " Use o botão acima para desligar.");
   $("#game-error").textContent = game.error || "";
 }

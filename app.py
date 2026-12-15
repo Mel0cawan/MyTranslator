@@ -472,7 +472,7 @@ def gaming_start(options: GamingOptions):
         raise HTTPException(409, "Já existe uma tradução em andamento. Aguarde o término ou desligue o modo ativo.")
     try:
         game_stop.clear()
-        game.update(on=True, status="loading", error="", count=0, detected=0, hotkey=False, blocked=False,
+        game.update(on=True, status="loading", error="", count=0, detected=0, hotkey=False, blocked=False, addon=False,
                     source=options.source, target=options.target, area=options.area, background=options.background)
         session = gaming.Session(source, options.target, options.area, game, game_stop, options.background)
         threading.Thread(target=run_game, args=(session,), daemon=True).start()

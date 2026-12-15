@@ -1,4 +1,5 @@
 .venv/
+reshade/bin/
 videos/
 __pycache__/
 .claude/settings.local.json

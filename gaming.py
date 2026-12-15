@@ -8,6 +8,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 import gaming_win as win
+import gaming_addon
 from images import CJK, FONT, FONTS, SIGN, fit, same_text
 from pipeline import (IMAGE_TRANSLATOR, TRANSLATOR, IncompleteTranslation, UserError, has_model,
                       ollama, release_model, translate_line, translation_session)
@@ -129,7 +130,7 @@ def label_bounds(labels):
     return min(left), min(top), max(right), max(bottom)
 
 
-def refresh_labels(scene, labels, originals, blur):
+def refresh_labels(scene, labels, originals, blur, frame=None):
     """Valida cada ocorrência durante o OCR e a tradução, mesmo quando o modelo demora."""
     x, y = scene[:2]
     valid, backgrounds = [], [] if blur else None
@@ -137,7 +138,7 @@ def refresh_labels(scene, labels, originals, blur):
         return valid, backgrounds
     # Uma única captura por atualização, mesmo em menus com muitos itens.
     dx, dy, r, b = label_bounds(labels)
-    frame = win.capture((x + dx, y + dy, x + r, y + b))
+    frame = frame.crop((dx, dy, r, b)) if frame is not None else win.capture((x + dx, y + dy, x + r, y + b))
     for label, original in zip(labels, originals):
         left, top, right, bottom = label[0]["box"]
         current = frame.crop((left - dx, top - dy, right - dx, bottom - dy))
@@ -154,6 +155,7 @@ class Session:
         self.state, self.stop = state, stop
         self.background = background
         self.scene = None
+        self.channel = None
         self.output = None
         self.error = None
 
@@ -187,9 +189,10 @@ class Session:
             if win.bounds(self.source, self.area) != scene:
                 self.stop.wait(.06)
                 continue
-            frame = win.capture(scene)
-            if (self.scene is not scene or self.stop.is_set() or win.bounds(self.source, self.area) != scene
-                    or win.capture_blocked(scene)):
+            channel = self.channel
+            frame = channel.frame if channel else win.capture(scene)
+            if (frame is None or self.scene is not scene or self.stop.is_set() or win.bounds(self.source, self.area) != scene
+                    or (not channel and win.capture_blocked(scene))):
                 self.stop.wait(.06)
                 continue
             sample = signature(frame)
@@ -233,11 +236,17 @@ class Session:
                 x, y = scene[:2]
                 region = (x + left, y + top, x + right, y + bottom)
                 original = frame.crop(item["box"])
+                def current_text():
+                    if not channel:
+                        return still_visible(original, win.capture(region))
+                    latest = channel.frame
+                    return latest is not None and still_visible(original, latest.crop(item["box"]))
+
                 # Um menu pode desaparecer durante a primeira tradução. Não enfileire o restante.
                 if translated_any:
                     if win.bounds(self.source, self.area) != scene:
                         break
-                    if not still_visible(original, win.capture(region)):
+                    if not current_text():
                         previous = None
                         misses += 1
                         if misses >= 2:
@@ -258,7 +267,7 @@ class Session:
                 if win.bounds(self.source, self.area) != scene:
                     break
                 # Confere apenas o trecho, sem copiar o monitor inteiro a cada frase.
-                if not still_visible(original, win.capture(region)):
+                if not current_text():
                     previous = None
                     continue
                 visible[text] = translated
@@ -276,17 +285,31 @@ class Session:
                 self.state["status"] = "waiting"
                 shown = None
                 checked, refresh_at = None, 0
-                probe_at, last_rect = 0, None
+                probe_at, last_rect, blocked = 0, None, False
                 start = time.monotonic() + (2 if "rect" in self.source else 0)
                 while not self.stop.wait(.06) and overlay.pump():
                     rect = win.bounds(self.source, self.area) if time.monotonic() >= start else None
-                    if rect and (rect != last_rect or time.monotonic() >= probe_at):
-                        self.state["blocked"] = win.capture_blocked(rect)
+                    changed = rect != last_rect
+                    probe = rect and (changed or time.monotonic() >= probe_at)
+                    if probe:
+                        blocked = win.capture_blocked(rect)
                         probe_at = time.monotonic() + .25
+                    if self.channel and (changed or not blocked):
+                        self.scene = None
+                        self.channel.close()
+                        self.channel = None
+                        changed = True
+                    if probe and blocked and not self.channel:
+                        self.channel = gaming_addon.connect(self.source, self.area)
                     last_rect = rect
-                    if self.state.get("blocked"):
+                    if rect:
+                        active = self.channel is not None and self.channel.poll(rect)
+                        self.state.update(blocked=blocked and not active, addon=active)
+                    else:
+                        self.state["addon"] = False
+                    if not rect or self.state.get("blocked"):
                         rect = None
-                    if rect != self.scene:
+                    if changed or rect != self.scene:
                         self.scene = rect
                         self.state.update(count=0, detected=0)
                         overlay.hide()
@@ -300,7 +323,8 @@ class Session:
                     if checked is output and time.monotonic() < refresh_at:
                         continue
                     checked = output
-                    labels, backgrounds = refresh_labels(*output, self.background == "blur")
+                    labels, backgrounds = refresh_labels(*output, self.background == "blur",
+                                                         self.channel.frame if self.channel else None)
                     refresh_at = time.monotonic() + .25
                     if shown == (labels, backgrounds):
                         continue
@@ -313,13 +337,18 @@ class Session:
                         page = paint((r - x, b - y), labels, self.target, backgrounds, (x, y))
                         if self.stop.is_set() or win.bounds(self.source, self.area) != rect:
                             continue
-                        overlay.show((rect[0] + x, rect[1] + y), page)
+                        if self.channel:
+                            self.channel.show(x, y, page)
+                        else:
+                            overlay.show((rect[0] + x, rect[1] + y), page)
                     else:
-                        overlay.hide()
+                        (self.channel or overlay).hide()
                     self.state["count"] = len(labels)
                     shown = (labels, backgrounds)
         finally:
             self.stop.set()
+            if self.channel:
+                self.channel.close()
             self.state["status"] = "stopping"
             if reader.is_alive():
                 reader.join()

@@ -86,7 +86,9 @@ def check_ui(browser):
     page.wait_for_function("document.querySelector('#game-detail').textContent.includes('sem bordas')")
     assert "pausada" in page.inner_text("#game-status")
     responses["gaming"]["status"] = "watching"
+    responses["gaming"]["addon"] = True
     page.wait_for_function("document.querySelector('#game-status').textContent === 'Tradução ligada'")
+    assert "ReShade ativo" in page.inner_text("#game-detail")
     page.click("#game-stop")
     page.wait_for_selector("#game-start")
     page.click('.top a[href="#imagens"]')
