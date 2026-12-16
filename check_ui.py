@@ -87,10 +87,14 @@ def check_ui(browser):
     assert "pausada" in page.inner_text("#game-status")
     responses["gaming"]["status"] = "watching"
     responses["gaming"]["addon"] = True
+    responses["gaming"]["recent"] = ["Siga-me!", "Vamos embora!"]
     page.wait_for_function("document.querySelector('#game-status').textContent === 'Tradução ligada'")
     assert "ReShade ativo" in page.inner_text("#game-detail")
+    page.click("#game-recent summary")
+    assert page.locator("#game-recent li").all_text_contents() == ["Siga-me!", "Vamos embora!"]
     page.click("#game-stop")
     page.wait_for_selector("#game-start")
+    assert page.locator("#game-recent").is_hidden() and not page.locator("#game-recent li").count()
     page.click('.top a[href="#imagens"]')
     page.select_option("#reading-direction", "rtl")
     with page.expect_request("**/api/files?*") as upload:

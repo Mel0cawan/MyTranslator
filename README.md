@@ -53,7 +53,9 @@ Para aulas que não dá para baixar, como os cursos da Udemy, assista no própri
 
 O modo janela lê a área visível do jogo em primeiro plano. A sobreposição acompanha a janela e some ao minimizar ou trocar de aplicativo. No modo monitor, a captura continua ao mudar de aplicativo. Outros conteúdos visíveis na região selecionada, inclusive notificações sobre o jogo, podem ser lidos. As imagens ficam na memória do processo. O RapidOCR reconhece o texto e o Ollama local recebe os trechos para tradução. O programa não cria gravações nem adiciona as falas à biblioteca.
 
-O tradutor agrupa linhas próximas, usa até três falas anteriores como contexto e reaproveita textos que continuam na tela. A velocidade depende do hardware, do jogo e da quantidade de texto. Falas muito rápidas podem desaparecer antes da tradução. Letras estilizadas, interfaces em movimento ou texto muito pequeno podem confundir o OCR. A tradução de tela compartilha a GPU com a fila e a legenda ao vivo.
+O OCR continua lendo enquanto o modelo traduz. O Gaming prioriza falas, usa até três falas anteriores como contexto e substitui leituras pendentes pela mais nova. Instruções como “Click to skip” e grupos de comandos comuns de menu em inglês têm tradução direta para português. Para reduzir a espera em jogos com legendas na parte de baixo, escolha **Diálogos nos 40% inferiores**.
+
+Se uma fala desaparecer durante a tradução, abra **Últimas falas traduzidas** no painel Gaming. As seis traduções mais recentes ficam em memória até desligar o modo, inclusive quando chegam tarde demais para exibição sobre o original. Frases muito rápidas podem passar sem reconhecimento. A velocidade depende do hardware, da quantidade de texto e do carregamento do modelo. A tradução de tela compartilha a GPU com a fila e a legenda ao vivo.
 
 O recurso usa a área de trabalho do Windows e uma janela transparente externa. Requer Windows 10 atualizado ou Windows 11. Em tela cheia exclusiva, em conteúdo com captura restrita ou quando outro programa impede sobreposições, a imagem pode ficar preta ou a tradução pode não aparecer.
 

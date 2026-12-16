@@ -224,6 +224,9 @@ h2 { letter-spacing:-.6px; }
 #game-form .row { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,235px),1fr)); gap:18px; }
 #game-info { background:var(--soft); padding:16px 20px; border-radius:12px; display:grid; gap:5px; }
 #game-info strong { color:var(--accent); }
+#game-recent { overflow-wrap:anywhere; }
+#game-recent summary { cursor:pointer; font-weight:600; }
+#game-recent li { margin-block:8px; }
 #game-error { color:var(--erro); }
 #game-stop { color:white; background:#aa342c; }
 #game-source { min-width:0; }
@@ -512,6 +515,11 @@ button:disabled { cursor:default; }
         <button class="ghost" id="game-refresh" type="button">Atualizar janelas</button>
       </div>
       <div id="game-info"><strong id="game-status">Tradução desligada</strong><span id="game-detail">Em tela cheia exclusiva, selecione a janela do jogo. Se o Windows bloquear a captura, jogos compatíveis podem usar a extensão opcional do MyTranslator para ReShade.</span></div>
+      <details id="game-recent" hidden>
+        <summary>Últimas falas traduzidas</summary>
+        <p class="hint">A mais recente aparece primeiro. As falas são apagadas ao desligar a tradução.</p>
+        <ol></ol>
+      </details>
       <p id="game-error" class="notice" role="alert"></p>
     </form>
   </section>
@@ -866,6 +874,9 @@ function renderGame() {
       `${game.addon ? "ReShade ativo · " : ""}Textos detectados: ${game.detected} · Sobreposições: ${game.count}.`) +
     (game.hotkey ? " Ctrl+Alt+F8 desliga a tradução." : " Use o botão acima para desligar.");
   $("#game-error").textContent = game.error || "";
+  const recent = active && !stopping ? game.recent || [] : [];
+  $("#game-recent").hidden = !recent.length;
+  $("#game-recent ol").replaceChildren(...recent.map(text => el("li", {}, text)));
 }
 
 async function pollGame() {

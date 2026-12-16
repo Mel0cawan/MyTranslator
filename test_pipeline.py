@@ -921,6 +921,15 @@ def test_game_groups_dialogue_without_joining_buttons():
     assert layer.getpixel((0, 0))[3] == 0
 
 
+def test_game_handles_fractional_centered_text_bounds():
+    import gaming
+    from unittest.mock import patch
+    label = {"box": (0, 0, 100, 60), "line": 24}
+    with patch.object(gaming.ImageDraw.ImageDraw, "multiline_textbbox", return_value=(-1.5, 2, 80, 42)):
+        page = gaming.paint((100, 60), [(label, "Voltar ao menu")], "pt")
+    assert page.getbbox()
+
+
 def test_game_blurs_only_the_original_text_and_checks_repeated_labels():
     from unittest.mock import patch
     from PIL import Image, ImageDraw
@@ -969,6 +978,23 @@ def test_game_hotkey_stops_reader_and_closes_overlay():
         session.run()
         factory.return_value.__exit__.assert_called_once()
         assert stop.is_set() and session.state["status"] == "stopping"
+
+
+def test_game_tracks_high_contrast_subtitles_on_moving_background():
+    import gaming
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    def render(seed, text):
+        noise = np.random.default_rng(seed).integers(10, 165, (20, 150, 3), np.uint8)
+        image = Image.fromarray(noise).resize((430, 50))
+        ImageDraw.Draw(image).text((4, 0), text, font_size=36, fill="white", stroke_width=2, stroke_fill="black")
+        return image
+
+    original = render(1, "We have to leave now!")
+    assert gaming.still_visible(original, render(2, "We have to leave now!"))
+    assert not gaming.still_visible(original, render(2, "Where is the station?"))
+    assert not gaming.still_visible(original, render(2, ""))
 
 
 def test_game_drops_old_subtitles_and_reuses_unchanged_frames():
@@ -1171,19 +1197,93 @@ def test_game_skips_menu_after_scene_change():
     session = gaming.Session({}, "pt", "full", {}, Event())
     session.scene = (0, 0, 300, 200)
     def capture(rect):
-        if rect == session.scene:
-            return Image.new("RGB", (300, 200), "white")
         return Image.new("RGB", (80, 20), "black")
     def ocr(*a, **kw):
         return game_ocr(*[(10, y, 90, y+20, label) for y, label in
-                          zip((10, 60, 110, 160), ("Play", "Options", "Credits", "Exit"))])
+                          zip((10, 60, 110, 160), ("Play", "Inventory", "Map", "Exit"))])
+    detected = gaming.blocks(ocr(), (300, 200))
+    originals = {item["box"]: Image.new("RGB", (80, 20), "white") for item in detected}
+    session.latest = (session.scene, None, detected, originals)
+    session.ready.set()
+    def wait(timeout):
+        if not session.ready.is_set():
+            session.stop.set()
+        return session.ready.is_set()
     with patch.object(gaming.win, "bounds", return_value=session.scene), \
-            patch.object(gaming.win, "capture_blocked", return_value=False), \
-            patch.object(gaming.win, "capture", capture), patch.object(session.stop, "wait", side_effect=lambda _: session.stop.set()), \
+            patch.object(gaming.win, "capture", capture), patch.object(session.ready, "wait", side_effect=wait), \
             patch.object(gaming, "translate_line", return_value="Jogar") as translate:
-        session.scan(ocr)
+        session.translate_latest()
     translate.assert_called_once_with("Play", [], "pt", "game")
     assert not session.output[1]
+
+
+def test_game_prioritizes_live_dialogue_and_keeps_late_lines_off_screen():
+    from threading import Event, Timer
+    from unittest.mock import patch
+    from PIL import Image
+    import gaming
+    stop, changed = Event(), Event()
+    session = gaming.Session({}, "pt", "full", {}, stop)
+    session.scene = (0, 0, 300, 200)
+    calls = []
+    def capture(rect):
+        color = "gray" if changed.is_set() else "white"
+        return Image.new("RGB", (rect[2]-rect[0], rect[3]-rect[1]), color)
+    def ocr(image, **kwargs):
+        if image[0, 0, 0] == 255:
+            return game_ocr((5, 10, 80, 30, "Map"), (10, 140, 260, 170, "We should leave!"))
+        return game_ocr((10, 140, 260, 170, "Follow me!"))
+    def translate(text, context, target, kind):
+        calls.append(text)
+        if text == "We should leave!":
+            changed.set()
+            assert session.ready.wait(1), "OCR ficou bloqueado pela tradução"
+            return "Vamos embora!"
+        assert not session.output[1]
+        assert context[-1]["text"] == "We should leave!"
+        return "Siga-me!"
+    publish = session.publish
+    def check(*args):
+        publish(*args)
+        if session.output[1]:
+            assert [t for _, t in session.output[1]] == ["Siga-me!"]
+            stop.set()
+    timer = Timer(3, stop.set)
+    timer.start()
+    try:
+        with patch.object(gaming.win, "capture", capture), patch.object(gaming.win, "bounds", return_value=session.scene), \
+                patch.object(gaming.win, "capture_blocked", return_value=False), \
+                patch.object(gaming, "translate_line", translate), patch.object(session, "publish", check):
+            session.scan(ocr)
+    finally:
+        timer.cancel()
+    assert calls == ["We should leave!", "Follow me!"]
+    assert session.state["recent"] == ["Siga-me!", "Vamos embora!"]
+    assert session.output[1][0][1] == "Siga-me!"
+
+
+def test_game_uses_shortcuts_only_in_recognizable_menus():
+    import gaming
+    items = [{"text": t} for t in ("Continue", "NEW GAME", "Settings", "Save me!")]
+    assert gaming.menu_translations(items[:1], "pt") == {}
+    assert gaming.menu_translations(items, "es") == {}
+    assert gaming.menu_translations(items, "pt") == {
+        "Continue": "Continuar", "NEW GAME": "Novo jogo", "Settings": "Configurações"}
+    assert gaming.menu_translations([{"text": "Click to Skip"}], "pt") == {"Click to Skip": "Clique para pular"}
+    assert gaming.menu_translations([{"text": "Close"}, {"text": "Help"}], "pt") == {
+        "Close": "Fechar", "Help": "Ajuda"}
+
+
+def test_game_keeps_waiting_buttons_ahead_of_new_text():
+    import gaming
+    pending = {}
+    button = {"text": "Inventory"}
+    for i in range(4):
+        line = {"text": f"Pick up item {i}!"}
+        order = gaming.translation_order([button, line], pending, i)
+        assert order[0] == (line if i < 2 else button)
+    assert gaming.metadata_label("Ver. 1.36.0")
+    assert not gaming.metadata_label("I work at Example Inc.")
 
 
 def test_game_rejects_stale_sources_and_releases_gpu_on_error():

@@ -1,4 +1,6 @@
-"""Modo Gaming. Uma thread atende o Windows enquanto outra reconhece e traduz o quadro atual."""
+"""Modo Gaming. Captura, reconhecimento e tradução avançam sem acumular quadros antigos."""
+import math
+import re
 import threading
 import time
 from collections import deque
@@ -25,7 +27,7 @@ def screen_detector():
 
 def blocks(found, size):
     """Une linhas de diálogo alinhadas, sem juntar botões ou colunas vizinhas."""
-    if found.boxes is None:
+    if getattr(found, "boxes", None) is None or getattr(found, "txts", None) is None or found.scores is None:
         return []
     lines = []
     for quad, raw, score in zip(found.boxes, found.txts, found.scores):
@@ -107,7 +109,8 @@ def paint(size, labels, target, backgrounds=None, offset=(0, 0)):
         stroke = max(1, round(font.size / 20)) if backgrounds is not None else 0
         opts = dict(font=font, spacing=spacing, align="center", stroke_width=stroke)
         left, top, right, bottom = ImageDraw.Draw(page).multiline_textbbox((0, 0), text, **opts)
-        ink = Image.new("RGBA", (max(1, right - left), max(1, bottom - top)))
+        # O Pillow pode devolver limites fracionários em linhas centralizadas.
+        ink = Image.new("RGBA", (max(1, math.ceil(right - left)), max(1, math.ceil(bottom - top))))
         ImageDraw.Draw(ink).multiline_text((-left, -top), text, fill="white", stroke_fill=(12, 16, 21, 220), **opts)
         ink.thumbnail((w, h), Image.Resampling.LANCZOS)
         page.alpha_composite(ink, (x + (w - ink.width) // 2, y + (h - ink.height) // 2))
@@ -125,14 +128,21 @@ def unchanged(a, b):
 
 def still_visible(frame, current):
     """Confere as bordas das letras, mesmo se o cenário mudou atrás da legenda."""
-    def edges(image):
-        crop = np.asarray(image.convert("L"))
-        return cv2.Canny(crop, 65, 150)
-
-    a, b = edges(frame), edges(current)
+    if frame == current:
+        return True
+    kernel = np.ones((3, 3), np.uint8)
+    gray = [np.asarray(image.convert("L")) for image in (frame, current)]
+    # Em cenários movimentados, bordas fracas do fundo podem coincidir por acaso.
+    # Isole primeiro os traços de alto contraste das legendas com contorno.
+    a, b = [cv2.Canny(crop, 65, 150) for crop in gray]
+    strong = cv2.morphologyEx(gray[0], cv2.MORPH_GRADIENT, kernel)
+    letters = cv2.bitwise_and(a, cv2.compare(strong, 145, cv2.CMP_GT))
+    if cv2.countNonZero(letters) >= max(12, a.size // 80):
+        a = letters
+        strong = cv2.morphologyEx(gray[1], cv2.MORPH_GRADIENT, kernel)
+        b = cv2.bitwise_and(b, cv2.compare(strong, 145, cv2.CMP_GT))
     if not cv2.countNonZero(a):
         return not cv2.countNonZero(b) and np.mean(cv2.absdiff(np.asarray(frame), np.asarray(current))) < 8
-    kernel = np.ones((3, 3), np.uint8)
     def matches(src, dst):
         matched = cv2.bitwise_and(src, cv2.dilate(dst, kernel))
         return cv2.countNonZero(matched) >= .68 * cv2.countNonZero(src)
@@ -167,12 +177,69 @@ def refresh_labels(scene, labels, originals, blur, frame=None):
     for label, original in zip(labels, originals):
         left, top, right, bottom = label[0]["box"]
         current = frame.crop((left - dx, top - dy, right - dx, bottom - dy))
-        if current == original or still_visible(original, current):
+        if still_visible(original, current):
             valid.append(label)
             if blur:
                 l, t, r, b = label[0]["background_box"]
                 backgrounds.append(frame.crop((l - dx, t - dy, r - dx, b - dy)))
     return valid, backgrounds
+
+
+def is_dialogue(text):
+    return len(text) >= 18 or text.endswith((".", "?", "!", "。", "？", "！"))
+
+
+MENU_PT = {
+    "new game": "Novo jogo", "continue": "Continuar", "resume": "Retomar", "resume game": "Retomar jogo",
+    "load game": "Carregar jogo", "save game": "Salvar jogo", "save": "Salvar", "load": "Carregar",
+    "options": "Opções", "settings": "Configurações", "controls": "Controles", "graphics": "Gráficos",
+    "audio": "Áudio", "subtitles": "Legendas", "language": "Idioma", "difficulty": "Dificuldade",
+    "main menu": "Menu principal", "return to title": "Voltar ao título", "back": "Voltar",
+    "credits": "Créditos", "quit": "Sair", "exit": "Sair", "exit game": "Sair do jogo",
+    "menu": "Menu", "help": "Ajuda", "close": "Fechar", "cancel": "Cancelar", "confirm": "Confirmar",
+    "support": "Suporte", "privacy policy": "Política de privacidade", "terms of use": "Termos de uso",
+    "quit game": "Sair do jogo", "exit to desktop": "Sair para a área de trabalho",
+    "press any key": "Pressione qualquer tecla", "press start": "Pressione Start",
+}
+
+ACTION_PT = {
+    f"{action} to {verb}": f"{prompt} para {meaning}"
+    for action, prompt in (("tap", "Toque"), ("click", "Clique"), ("press any key", "Pressione qualquer tecla"))
+    for verb, meaning in (("start", "iniciar"), ("continue", "continuar"), ("skip", "pular"), ("play", "jogar"))
+}
+
+
+def menu_translations(detected, target):
+    # Rótulos isolados são ambíguos. Instruções completas não dependem do menu.
+    if target != "pt":
+        return {}
+    found = {item["text"]: MENU_PT[item["text"].casefold()] for item in detected
+             if item["text"].casefold() in MENU_PT}
+    if len(set(found.values())) < 2:
+        found.clear()
+    for item in detected:
+        key = item["text"].casefold()
+        if key in ACTION_PT:
+            found[item["text"]] = ACTION_PT[key]
+    return found
+
+
+def translation_order(detected, pending, sequence):
+    """Prioriza frases e mantém a vez de textos que sobreviveram a uma nova leitura."""
+    first_seen = {item["text"]: pending.get(item["text"], sequence) for item in detected}
+    pending.clear()
+    pending.update(first_seen)
+    def priority(item):
+        text = item["text"]
+        age = sequence - first_seen[text]
+        # Novas leituras de logotipos não devem deixar os botões esperando indefinidamente.
+        return first_seen[text] - (2 if is_dialogue(text) else 0), -age
+    return sorted(detected, key=priority)
+
+
+def metadata_label(text):
+    return bool(re.fullmatch(r"(?:ver(?:sion)?\.?|v)\s*\d+(?:\.\d+)+", text, re.I)
+                or text.startswith("©") or re.fullmatch(r"[\w&-]+,?\s+(?:inc|ltd|corp)\.", text, re.I))
 
 
 class Session:
@@ -187,33 +254,56 @@ class Session:
         self.blocked = self.fallback = False
         self.output = None
         self.error = None
+        self.latest = None
+        self.ready = threading.Event()
+        self.rescan = threading.Event()
 
     def read(self):
         try:
             with win.physical_pixels(), translation_session():
-                release_model(IMAGE_TRANSLATOR)
-                if not has_model(TRANSLATOR):
-                    raise UserError(f"Abra o Ollama e confira se o modelo {TRANSLATOR} está instalado.")
-                if not self.stop.is_set():
-                    ollama("generate", model=TRANSLATOR, options={"num_ctx": 4096}, keep_alive="45s", timeout=90)
-                if not self.stop.is_set():
-                    self.scan(screen_detector())
+                self.scan()
         except Exception as exc:
             self.error = exc
         finally:
             self.stop.set()
 
-    def scan(self, detector):
-        history = deque(maxlen=3)
-        visible, previous, last_scene = {}, None, None
+    def scan(self, detector=None):
+        # Inicializa o OCR em paralelo com o modelo. Só a thread atual chama o Ollama.
+        watcher = threading.Thread(target=self.watch, args=(detector,), daemon=True)
+        watcher.start()
+        try:
+            if detector is None:
+                release_model(IMAGE_TRANSLATOR)
+                if not self.stop.is_set() and not has_model(TRANSLATOR):
+                    raise UserError(f"Abra o Ollama e confira se o modelo {TRANSLATOR} está instalado.")
+                if not self.stop.is_set():
+                    ollama("generate", model=TRANSLATOR, options={"num_ctx": 4096}, keep_alive="45s", timeout=90)
+            self.translate_latest()
+        finally:
+            self.stop.set()
+            watcher.join()
+        if self.error:
+            raise self.error
+
+    def watch(self, detector):
+        try:
+            with win.physical_pixels():
+                self.recognize(detector if detector is not None else screen_detector())
+        except Exception as exc:
+            self.error = exc
+            self.stop.set()
+            self.ready.set()
+
+    def recognize(self, detector):
+        previous = last_scene = None
         while not self.stop.is_set():
             scene = self.scene
-            if scene is not last_scene:
-                previous, visible, last_scene = None, {}, scene
-                history.clear()
+            if scene is not last_scene or self.rescan.is_set():
+                previous, last_scene = None, scene
+                self.rescan.clear()
             if not scene:
                 self.state.update(status="waiting", count=0)
-                self.stop.wait(.15)
+                self.stop.wait(.08)
                 continue
             if win.bounds(self.source, self.area) != scene:
                 self.stop.wait(.06)
@@ -226,45 +316,68 @@ class Session:
                 continue
             sample = signature(frame)
             if unchanged(previous, sample):
-                self.stop.wait(.25)
+                self.stop.wait(.1)
                 continue
             previous = sample
             if sample.max() < 6:
-                visible.clear()
+                detected = []
                 self.output = (scene, [], [])
                 self.state.update(status="black", count=0, detected=0)
-                self.stop.wait(.25)
-                continue
-            self.state["status"] = "reading"
-            detected = blocks(detector(np.asarray(frame)[:, :, ::-1], use_cls=False), frame.size)
+            else:
+                if self.state.get("status") not in ("loading", "translating"):
+                    self.state["status"] = "reading"
+                detected = blocks(detector(np.asarray(frame)[:, :, ::-1], use_cls=False), frame.size)
             if self.scene is not scene or self.stop.is_set():
                 continue
+            # A próxima leitura substitui a anterior mesmo durante uma inferência demorada.
+            originals = {item["box"]: frame.crop(item["box"]) for item in detected}
+            self.latest = (scene, channel, detected, originals)
+            if self.state.get("status") == "loading":
+                self.publish(scene, detected, originals, menu_translations(detected, self.target))
+            self.ready.set()
+            self.stop.wait(.05)
+
+    def publish(self, scene, detected, originals, visible):
+        labels = [(item, visible[item["text"]]) for item in detected
+                  if item["text"] in visible and not same_text(item["text"], visible[item["text"]])]
+        self.output = (scene, labels, [originals[item["box"]] for item, _ in labels])
+        self.state["detected"] = len(detected)
+
+    def translate_latest(self):
+        history, recent = deque(maxlen=3), deque(maxlen=6)
+        visible, last_scene, processed = {}, None, None
+        pending, sequence = {}, 0
+        while not self.stop.is_set():
+            if not self.ready.wait(.1):
+                continue
+            self.ready.clear()
+            batch = self.latest
+            if batch is None or batch is processed:
+                continue
+            processed = batch
+            scene, channel, detected, originals = batch
+            if self.scene is not scene or self.stop.is_set():
+                continue
+            if scene is not last_scene:
+                visible, last_scene = {}, scene
+                history.clear()
+                pending.clear()
             visible = {item["text"]: visible[item["text"]] for item in detected if item["text"] in visible}
 
-            originals = {}
-
-            def publish():
-                labels = [(item, visible[item["text"]]) for item in detected
-                          if item["text"] in visible and not same_text(item["text"], visible[item["text"]])]
-                boxes = [item["box"] for item, _ in labels]
-                for box in boxes:
-                    if box not in originals:
-                        originals[box] = frame.crop(box)
-                self.output = (scene, labels, [originals[box] for box in boxes])
-                self.state.update(detected=len(detected))
-
-            publish()
+            visible.update(menu_translations(detected, self.target))
+            self.publish(scene, detected, originals, visible)
             misses, translated_any = 0, False
-            for item in detected:
+            sequence += 1
+            for item in translation_order(detected, pending, sequence):
                 text = item["text"]
-                if text in visible:
+                if text in visible or metadata_label(text):
                     continue
-                if self.scene is not scene or self.stop.is_set():
+                if self.scene is not scene or self.stop.is_set() or self.latest is not batch:
                     break
                 left, top, right, bottom = item["box"]
                 x, y = scene[:2]
                 region = (x + left, y + top, x + right, y + bottom)
-                original = frame.crop(item["box"])
+                original = originals[item["box"]]
                 def current_text():
                     if not channel:
                         return still_visible(original, win.capture(region))
@@ -276,7 +389,7 @@ class Session:
                     if win.bounds(self.source, self.area) != scene:
                         break
                     if not current_text():
-                        previous = None
+                        self.rescan.set()
                         misses += 1
                         if misses >= 2:
                             break
@@ -286,7 +399,7 @@ class Session:
                         break
                 self.state["status"] = "translating"
                 translated_any = True
-                dialogue = len(text) >= 18 or text.endswith((".", "?", "!", "。", "？", "！"))
+                dialogue = is_dialogue(text)
                 try:
                     translated = translate_line(text, list(history) if dialogue else [], self.target, "game")
                 except IncompleteTranslation:
@@ -295,16 +408,21 @@ class Session:
                     break
                 if win.bounds(self.source, self.area) != scene:
                     break
-                # Confere apenas o trecho, sem copiar o monitor inteiro a cada frase.
+                if dialogue and not same_text(text, translated) and (not history or history[-1]["text"] != text):
+                    history.append({"text": text, "translation": translated})
+                    recent.appendleft(translated)
+                    self.state["recent"] = list(recent)
+                if self.latest is not batch:
+                    # Só será reaproveitado se a nova leitura ainda contiver esse texto.
+                    visible[text] = translated
+                    break
                 if not current_text():
-                    previous = None
+                    self.rescan.set()
                     continue
                 visible[text] = translated
-                if dialogue and translated != text:
-                    history.append({"text": text, "translation": translated})
-                publish()
-            self.state["status"] = "watching"
-            self.stop.wait(.2)
+                self.publish(scene, detected, originals, visible)
+            if self.scene is scene and self.latest is batch and self.state.get("status") != "black":
+                self.state["status"] = "watching"
 
     def capture_source(self, rect, now):
         """Escolhe a captura da janela em foco e descarta a imagem ao trocar de origem."""

@@ -459,7 +459,7 @@ def run_game(session):
         traceback.print_exc()
         game["error"] = "A tradução de tela parou. Confira o Ollama e tente novamente em janela sem bordas."
     finally:
-        game.update(on=False, status="", count=0, detected=0, hotkey=False)
+        game.update(on=False, status="", count=0, detected=0, hotkey=False, recent=[])
         gpu.release()
 
 
@@ -472,7 +472,7 @@ def gaming_start(options: GamingOptions):
         raise HTTPException(409, "Já existe uma tradução em andamento. Aguarde o término ou desligue o modo ativo.")
     try:
         game_stop.clear()
-        game.update(on=True, status="loading", error="", count=0, detected=0, hotkey=False, blocked=False, addon=False,
+        game.update(on=True, status="loading", error="", count=0, detected=0, hotkey=False, blocked=False, addon=False, recent=[],
                     source=options.source, target=options.target, area=options.area, background=options.background)
         session = gaming.Session(source, options.target, options.area, game, game_stop, options.background)
         threading.Thread(target=run_game, args=(session,), daemon=True).start()
