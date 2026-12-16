@@ -921,6 +921,38 @@ def test_game_groups_dialogue_without_joining_buttons():
     assert layer.getpixel((0, 0))[3] == 0
 
 
+def test_game_compact_translation_preserves_context_and_checks_details():
+    from unittest.mock import patch
+    previous = [{"text": "Here!", "translation": "Aqui!"}]
+    with patch.object(pipeline, "ollama", return_value={"message": {"content": '"Vamos embora!"'}}) as call:
+        assert pipeline.translate_line("Let's go!", previous, "pt", "game") == "Vamos embora!"
+        assert call.call_args.kwargs["format"] == {"type": "string"}
+        assert call.call_args.kwargs["messages"][2]["content"] == '"Aqui!"'
+    with patch.object(pipeline, "ollama", return_value={"message": {"content": '{"translation":"Abrir o mapa."}'}}) as call:
+        pipeline.translate_line("Open the Map.", previous, "pt", "game")
+        assert call.call_args.kwargs["format"] == pipeline.TRANSLATION
+    with patch.object(pipeline, "ollama", side_effect=[
+            {"message": {"content": '"Espere 5 segundos."'}},
+            {"message": {"content": '{"translation":"Aguarde um pouco."}'}}]) as call:
+        assert pipeline.translate_line("Wait a moment.", [], "pt", "game") == "Aguarde um pouco."
+        assert call.call_args.kwargs["format"] == pipeline.TRANSLATION
+
+
+def test_game_reuses_only_ink_on_moving_backgrounds():
+    import gaming
+    from PIL import Image
+    from unittest.mock import patch
+    label = {"box": (0, 0, 160, 40), "line": 28}
+    cache = {}
+    def render(color, text="Tudo bem?"):
+        return gaming.paint((160, 40), [(label, text)], "pt", [Image.new("RGB", (160, 40), color)], ink_cache=cache)
+    with patch.object(gaming, "fit", wraps=gaming.fit) as fit:
+        first = render("red")
+        second = render("blue")
+        assert first != second and fit.call_count == 1
+        assert render("blue", "Espere!") != second and fit.call_count == 2
+
+
 def test_game_handles_fractional_centered_text_bounds():
     import gaming
     from unittest.mock import patch
@@ -1215,6 +1247,34 @@ def test_game_skips_menu_after_scene_change():
         session.translate_latest()
     translate.assert_called_once_with("Play", [], "pt", "game")
     assert not session.output[1]
+
+
+def test_game_reuses_shifted_line_only_after_ocr_confirms_it():
+    import gaming
+    from PIL import Image
+    from threading import Event
+    from unittest.mock import patch
+    session = gaming.Session({}, "pt", "full", {}, Event())
+    session.scene = (0, 0, 300, 200)
+    def batch(y):
+        box = (10, y, 250, y + 30)
+        return session.scene, None, [{"box": box, "text": "Wait for me!"}], {box: Image.new("RGB", (240, 30), "white")}
+    session.latest = batch(10)
+    session.ready.set()
+    def wait(timeout):
+        if session.rescan.is_set() and session.latest[2][0]["box"][1] == 10:
+            assert not session.output[1]
+            session.latest = batch(30)
+            session.ready.set()
+        elif not session.ready.is_set():
+            session.stop.set()
+        return session.ready.is_set()
+    with patch.object(session.ready, "wait", side_effect=wait), patch.object(gaming.win, "bounds", return_value=session.scene), \
+            patch.object(gaming.win, "capture", return_value=Image.new("RGB", (240, 30))), \
+            patch.object(gaming, "translate_line", return_value="Espere por mim!") as translate:
+        session.translate_latest()
+    assert translate.call_count == 1
+    assert session.output[1][0][0]["box"][1] == 30
 
 
 def test_game_prioritizes_live_dialogue_and_keeps_late_lines_off_screen():

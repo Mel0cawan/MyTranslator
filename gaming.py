@@ -1,5 +1,6 @@
 """Modo Gaming. Captura, reconhecimento e tradução avançam sem acumular quadros antigos."""
 import math
+import os
 import re
 import threading
 import time
@@ -21,7 +22,7 @@ def screen_detector():
     from rapidocr import RapidOCR
     return RapidOCR(params={"Global.log_level": "warning", "Global.text_score": .65,
                             "Det.limit_type": "max", "Det.limit_side_len": 1536,
-                            "EngineConfig.onnxruntime.intra_op_num_threads": 3,
+                            "EngineConfig.onnxruntime.intra_op_num_threads": min(5, max(3, (os.cpu_count() or 1) // 3)),
                             "EngineConfig.onnxruntime.inter_op_num_threads": 1})
 
 
@@ -87,7 +88,7 @@ def blur_text(background, line):
     return blurred
 
 
-def paint(size, labels, target, backgrounds=None, offset=(0, 0)):
+def paint(size, labels, target, backgrounds=None, offset=(0, 0), ink_cache=None):
     """Cobre só os retângulos reconhecidos. Usa a fonte indicada para o idioma de destino."""
     page = Image.new("RGBA", size)
     path = FONTS / FONT.get(target, SIGN)
@@ -103,6 +104,11 @@ def paint(size, labels, target, backgrounds=None, offset=(0, 0)):
         x, y, r, b = block["box"]
         w, h = r - x, b - y
         x, y = x - offset[0], y - offset[1]
+        key = (translation, target, w, h, block["line"], backgrounds is not None)
+        if ink_cache is not None and key in ink_cache:
+            ink = ink_cache[key]
+            page.alpha_composite(ink, (x + (w - ink.width) // 2, y + (h - ink.height) // 2))
+            continue
         font, (lines,), step = fit(translation, [((0, 0), w, h)], path, block["line"] * .9, target in FONT)
         text = "\n".join(lines)
         spacing = max(1, round(step - font.size))
@@ -113,6 +119,10 @@ def paint(size, labels, target, backgrounds=None, offset=(0, 0)):
         ink = Image.new("RGBA", (max(1, math.ceil(right - left)), max(1, math.ceil(bottom - top))))
         ImageDraw.Draw(ink).multiline_text((-left, -top), text, fill="white", stroke_fill=(12, 16, 21, 220), **opts)
         ink.thumbnail((w, h), Image.Resampling.LANCZOS)
+        if ink_cache is not None and ink.width * ink.height <= 100_000:
+            if len(ink_cache) >= 48:
+                ink_cache.pop(next(iter(ink_cache)))
+            ink_cache[key] = ink
         page.alpha_composite(ink, (x + (w - ink.width) // 2, y + (h - ink.height) // 2))
     return page
 
@@ -233,7 +243,9 @@ def translation_order(detected, pending, sequence):
         text = item["text"]
         age = sequence - first_seen[text]
         # Novas leituras de logotipos não devem deixar os botões esperando indefinidamente.
-        return first_seen[text] - (2 if is_dialogue(text) else 0), -age
+        sentence = text.endswith((".", "?", "!", "。", "？", "！")) or len(text.split()) >= 5
+        bonus = 2 if sentence else 1 if is_dialogue(text) else 0
+        return first_seen[text] - bonus, -age
     return sorted(detected, key=priority)
 
 
@@ -326,7 +338,8 @@ class Session:
             else:
                 if self.state.get("status") not in ("loading", "translating"):
                     self.state["status"] = "reading"
-                detected = blocks(detector(np.asarray(frame)[:, :, ::-1], use_cls=False), frame.size)
+                pixels = cv2.cvtColor(np.asarray(frame), cv2.COLOR_RGB2BGR)
+                detected = blocks(detector(pixels, use_cls=False), frame.size)
             if self.scene is not scene or self.stop.is_set():
                 continue
             # A próxima leitura substitui a anterior mesmo durante uma inferência demorada.
@@ -367,10 +380,11 @@ class Session:
             visible.update(menu_translations(detected, self.target))
             self.publish(scene, detected, originals, visible)
             misses, translated_any = 0, False
+            moved = {}
             sequence += 1
             for item in translation_order(detected, pending, sequence):
                 text = item["text"]
-                if text in visible or metadata_label(text):
+                if text in visible or text in moved or metadata_label(text):
                     continue
                 if self.scene is not scene or self.stop.is_set() or self.latest is not batch:
                     break
@@ -417,10 +431,14 @@ class Session:
                     visible[text] = translated
                     break
                 if not current_text():
+                    # Durante a animação o texto pode mudar de posição. Só use o resultado
+                    # na próxima leitura se o OCR confirmar a mesma frase na nova caixa.
+                    moved[text] = translated
                     self.rescan.set()
                     continue
                 visible[text] = translated
                 self.publish(scene, detected, originals, visible)
+            visible.update(moved)
             if self.scene is scene and self.latest is batch and self.state.get("status") != "black":
                 self.state["status"] = "watching"
 
@@ -468,6 +486,7 @@ class Session:
                 self.state["hotkey"] = overlay.hotkey
                 self.state["status"] = "waiting"
                 shown = None
+                ink_cache = {}
                 checked, refresh_at = None, 0
                 start = time.monotonic() + (2 if "rect" in self.source else 0)
                 while not self.stop.wait(.06) and overlay.pump():
@@ -479,6 +498,7 @@ class Session:
                         self.scene = (*rect,) if rect else None
                         self.state.update(count=0, detected=0)
                         overlay.hide()
+                        ink_cache.clear()
                         shown = None
                         if rect and reader.ident is None:
                             self.state["status"] = "loading"
@@ -500,7 +520,7 @@ class Session:
                         x, y = max(0, left - 3), max(0, top - 2)
                         r = min(rect[2] - rect[0], right + 3)
                         b = min(rect[3] - rect[1], bottom + 2)
-                        page = paint((r - x, b - y), labels, self.target, backgrounds, (x, y))
+                        page = paint((r - x, b - y), labels, self.target, backgrounds, (x, y), ink_cache)
                         if self.stop.is_set() or win.bounds(self.source, self.area) != rect:
                             continue
                         if self.channel:

@@ -349,7 +349,17 @@ def translation_request(text, previous, target, kind, retry):
     def ask(t):
         return f"Translate into {language}:\n<text>\n{t}\n</text>"
 
-    say = (lambda t: json.dumps({"translation": t}, ensure_ascii=False)) if boxed else (lambda t: t)
+    # Uma string JSON dispensa os tokens do objeto em falas simples. Mantenha
+    # o formato completo para nomes, siglas, comandos e valores de interface.
+    compact = (kind == "game" and not retry and len(text.split()) >= 2
+               and not any(c.isupper() for c in text[1:])
+               and not re.search(r"[\d`{}<>\[\]%/]", text))
+
+    def say(t):
+        if not boxed:
+            return t
+        return json.dumps(t if compact else {"translation": t}, ensure_ascii=False)
+
     history = [m for p in previous for m in
                ({"role": "user", "content": ask(p["text"])}, {"role": "assistant", "content": say(p["translation"])})]
     # parágrafos de livro são longos: mais contexto para não cortar as instruções
@@ -359,8 +369,11 @@ def translation_request(text, previous, target, kind, retry):
         request["timeout"] = 45
     loose = False
     try:
-        reply = ollama("chat", **request, **({"format": TRANSLATION} if boxed else {}))
+        schema = {"type": "string"} if compact else TRANSLATION
+        reply = ollama("chat", **request, **({"format": schema} if boxed else {}))
     except urllib.error.HTTPError as error:
+        if compact and error.code in (400, 500):
+            return translation_request(text, previous, target, kind, True)
         if not boxed or error.code != 500:
             raise
         # o Gemma às vezes fecha o campo com aspas curvas ("Força!”}): o JSON não termina, ele escreve espaços até o
@@ -369,7 +382,8 @@ def translation_request(text, previous, target, kind, retry):
     content = reply["message"]["content"]
     if boxed:
         try:
-            content = json.loads(content)["translation"]
+            parsed = json.loads(content)
+            content = parsed if compact else parsed["translation"]
         except (ValueError, KeyError, TypeError):
             content = content if loose else ""
     if not isinstance(content, str) or reply.get("done_reason") == "length":
