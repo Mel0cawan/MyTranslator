@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <vector>
+#include "ReadGL.hpp"
 
 using namespace reshade;
 using namespace reshade::api;
@@ -21,11 +22,14 @@ struct __declspec(uuid("77304aba-cd31-486d-97d5-d36886bcb695")) Channel {
     LONG generation = 0;
     resource texture = {};
     resource_view view = {};
+    command_queue *explicit_queue = nullptr;
     unsigned tw = 0, th = 0, x = 0, y = 0;
     char name[96] = {};
     std::vector<unsigned char> scratch;
 
     void clear(device *dev) {
+        // On explicit APIs a submitted frame can still reference the old view.
+        if (texture.handle && explicit_queue) explicit_queue->wait_idle();
         if (view.handle) dev->destroy_resource_view(view);
         if (texture.handle) dev->destroy_resource(texture);
         view = {}; texture = {};
@@ -41,7 +45,10 @@ struct __declspec(uuid("77304aba-cd31-486d-97d5-d36886bcb695")) Channel {
 static void init(effect_runtime *rt) {
     auto *ch = rt->create_private_data<Channel>();
     const auto api = rt->get_device()->get_api();
-    if (api != device_api::d3d9 && api != device_api::d3d11) return;
+    if (api == device_api::d3d12 || api == device_api::vulkan)
+        ch->explicit_queue = rt->get_command_queue();
+    else if (api != device_api::d3d9 && api != device_api::d3d11 && api != device_api::opengl)
+        return;
     char event[108];
     sprintf_s(ch->name, "Local\\MyTranslator.1.%lu.%llu", GetCurrentProcessId(),
               static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(rt->get_hwnd())));
@@ -90,23 +97,27 @@ static void draw(effect_runtime *rt) {
         // A failed GPU readback must not be retried on every rendered frame.
         if (now < ch->retry_capture) return;
         ch->retry_capture = now + 250;
-        const auto fmt = dev->get_resource_desc(rt->get_current_back_buffer()).texture.format;
+        const auto fmt = format_to_default_typed(dev->get_resource_desc(rt->get_current_back_buffer()).texture.format, 0);
         if (fmt != format::r8g8b8a8_unorm && fmt != format::b8g8r8a8_unorm &&
             fmt != format::b8g8r8x8_unorm && fmt != format::r8g8b8x8_unorm &&
             fmt != format::r8g8b8a8_unorm_srgb && fmt != format::b8g8r8a8_unorm_srgb) return;
         const unsigned row = s.bottom ? height * 3 / 5 : 0;
         try { ch->scratch.resize(width * height * 4); } catch (...) { return; }
-        if (!rt->capture_screenshot(ch->scratch.data()) || s.generation != ch->generation) return;
+        const bool gl = dev->get_api() == device_api::opengl;
+        const bool captured = gl ? read_gl(ch->scratch.data(), width, height - row)
+                                 : rt->capture_screenshot(ch->scratch.data());
+        if (!captured || s.generation != ch->generation) return;
         ch->retry_capture = 0;
-        memcpy(pixels, ch->scratch.data() + row * width * 4, (height - row) * width * 4);
+        memcpy(pixels, ch->scratch.data() + (gl ? 0 : row * width * 4), (height - row) * width * 4);
         s.width = width; s.height = height - row;
-        s.bgr = fmt == format::b8g8r8a8_unorm || fmt == format::b8g8r8x8_unorm || fmt == format::b8g8r8a8_unorm_srgb;
+        s.bgr = !gl && (fmt == format::b8g8r8a8_unorm || fmt == format::b8g8r8x8_unorm);
         InterlockedExchange(&s.ready, request);
     }
     const LONG update = s.update;
     if (update != s.applied) {
         const unsigned w = s.w, h = s.h, x = s.left, y = s.top + (s.bottom ? height * 3 / 5 : 0);
-        if (ch->tw != w || ch->th != h) ch->clear(dev);
+        // ReShade 6.8 does not expose command-list texture uploads on D3D12/Vulkan.
+        if (ch->explicit_queue || ch->tw != w || ch->th != h) ch->clear(dev);
         if (w && h && w <= width && h <= height && x <= width - w && y <= height - h) {
             const format fmt = format::r8g8b8a8_unorm;
             const subresource_data data{pixels + capacity, w * 4, w * h * 4};

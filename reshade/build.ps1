@@ -20,7 +20,7 @@ try {
     foreach ($arch in 'x64','x86') {
         $env:MYT_ARCH = $arch
         $env:MYT_BITS = if ($arch -eq 'x64') { '64' } else { '32' }
-        cmd.exe /d /c 'call "%MYT_VS%" -arch=%MYT_ARCH% -no_logo && cl /nologo /std:c++17 /EHsc /LD /O2 /MT /I.venv\reshade-sdk\include reshade\MyTranslator.cpp /Fo.venv\reshade-sdk\MyTranslator.obj /link user32.lib /IMPLIB:.venv\reshade-sdk\MyTranslator.lib /OUT:reshade\bin\MyTranslator.addon%MYT_BITS%'
+        cmd.exe /d /c 'call "%MYT_VS%" -arch=%MYT_ARCH% -no_logo && cl /nologo /std:c++17 /EHsc /LD /O2 /MT /I.venv\reshade-sdk\include reshade\MyTranslator.cpp /Fo.venv\reshade-sdk\MyTranslator.obj /link user32.lib delayimp.lib /DELAYLOAD:opengl32.dll /IMPLIB:.venv\reshade-sdk\MyTranslator.lib /OUT:reshade\bin\MyTranslator.addon%MYT_BITS%'
         if ($LASTEXITCODE) { throw "Falha ao compilar para $arch." }
     }
 } finally {

@@ -928,18 +928,33 @@ def test_game_blurs_only_the_original_text_and_checks_repeated_labels():
     sample = Image.new("RGB", (150, 40), (35, 78, 190))
     ImageDraw.Draw(sample).rectangle((16, 0, 20, 39), fill="white")
     labels = [({"box": (10, y, 160, y + 40), "line": 40}, "Ir") for y in (10, 60)]
-    captured = Image.new("RGB", (150, 90))
-    captured.paste(sample, (0, 0))
+    captured = Image.new("RGB", (168, 108), (35, 78, 190))
+    captured.paste(sample, (9, 9))
+    captured.paste(Image.new("RGB", sample.size), (9, 59))
     with patch.object(gaming.win, "capture", return_value=captured) as capture:
         valid, backgrounds = gaming.refresh_labels((100, 200, 300, 320), labels, [sample, sample], True)
-        capture.assert_called_once_with((110, 210, 260, 300))
-    assert valid == labels[:1]
-    page = gaming.paint((156, 44), valid, "pt", backgrounds, (7, 8))
-    assert page.getbbox() == (3, 2, 153, 42)
-    assert page.getpixel((18, 10))[0] > page.getpixel((45, 10))[0]
-    assert page.getpixel((21, 10))[2] > page.getpixel((21, 10))[0]
+        capture.assert_called_once_with((101, 201, 269, 309))
+    assert len(valid) == 1 and valid[0][0]["box"] == labels[0][0]["box"]
+    assert valid[0][0]["background_box"] == (1, 1, 169, 59)
+    assert "background_box" not in labels[0][0]
+    page = gaming.paint((170, 60), valid, "pt", backgrounds)
+    assert page.getbbox() == (1, 1, 169, 59)
+    assert page.getpixel((30, 20)) == (35, 78, 190, 255)
+    assert 0 < page.getpixel((1, 20))[3] < 255
+    assert gaming.paint((170, 60), labels[:1], "pt").getpixel((30, 20)) == (10, 16, 24, 245)
     assert page.getchannel("R").getextrema()[1] == 255
     assert not gaming.still_visible(Image.new("RGB", sample.size, "white"), Image.new("RGB", sample.size))
+
+
+def test_game_blur_preserves_scene_and_clips_to_selected_area():
+    import gaming
+    from PIL import Image
+    item = {"box": (0, 0, 80, 40), "line": 40}
+    assert gaming.with_margin(item, (-80, 500, 0, 540))["background_box"] == item["box"]
+    for color in ((255, 255, 255), (140, 190, 60), (8, 20, 40)):
+        layer = gaming.blur_text(Image.new("RGB", (80, 40), color), 40)
+        assert layer.getpixel((40, 20)) == (*color, 255)
+    assert gaming.blur_text(Image.new("RGB", (1, 1)), 1).size == (1, 1)
 
 
 def test_game_hotkey_stops_reader_and_closes_overlay():

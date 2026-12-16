@@ -69,21 +69,34 @@ def blocks(found, size):
     return result
 
 
+def blur_text(background, line):
+    """Filtra traços finos antes de desfocar para não espalhar a cor das letras pela caixa."""
+    w, h = background.size
+    scale = min(1, 16 / max(1, line))
+    small = background.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.Resampling.NEAREST)
+    clean = cv2.medianBlur(np.asarray(small), 9)
+    blurred = Image.fromarray(clean).filter(ImageFilter.GaussianBlur(max(1, line * scale * .22)))
+    blurred = blurred.resize((w, h), Image.Resampling.BILINEAR)
+    feather = max(1, min(w / 4, h / 4, line * .14))
+    dx, dy = np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32)
+    distance = np.minimum(np.minimum(dx, w - 1 - dx), np.minimum(dy, h - 1 - dy)[:, None])
+    alpha = np.minimum(255, (distance + .5) * (255 / feather)).astype(np.uint8)
+    blurred.putalpha(Image.fromarray(alpha))
+    return blurred
+
+
 def paint(size, labels, target, backgrounds=None, offset=(0, 0)):
     """Cobre só os retângulos reconhecidos. Usa a fonte indicada para o idioma de destino."""
     page = Image.new("RGBA", size)
     path = FONTS / FONT.get(target, SIGN)
-    for i, (block, translation) in enumerate(labels):
-        x, y, r, b = block["box"]
+    for i, (block, _) in enumerate(labels):
+        x, y, r, b = block.get("background_box", block["box"])
         w, h = r - x, b - y
         x, y = x - offset[0], y - offset[1]
         if backgrounds is None:
             ImageDraw.Draw(page).rounded_rectangle((x - 3, y - 2, x + w + 2, y + h + 1), 4, fill=(10, 16, 24, 245))
         else:
-            # Suaviza os caracteres originais e limita o brilho sob as letras brancas.
-            blurred = backgrounds[i].filter(ImageFilter.GaussianBlur(max(3, block["line"] * .27)))
-            blurred = Image.blend(blurred, Image.new("RGB", (w, h), (8, 12, 18)), .56)
-            page.paste(blurred, (x, y))
+            page.alpha_composite(blur_text(backgrounds[i], block["line"]), (x, y))
     for block, translation in labels:
         x, y, r, b = block["box"]
         w, h = r - x, b - y
@@ -91,10 +104,11 @@ def paint(size, labels, target, backgrounds=None, offset=(0, 0)):
         font, (lines,), step = fit(translation, [((0, 0), w, h)], path, block["line"] * .9, target in FONT)
         text = "\n".join(lines)
         spacing = max(1, round(step - font.size))
-        opts = dict(font=font, spacing=spacing, align="center")
+        stroke = max(1, round(font.size / 20)) if backgrounds is not None else 0
+        opts = dict(font=font, spacing=spacing, align="center", stroke_width=stroke)
         left, top, right, bottom = ImageDraw.Draw(page).multiline_textbbox((0, 0), text, **opts)
         ink = Image.new("RGBA", (max(1, right - left), max(1, bottom - top)))
-        ImageDraw.Draw(ink).multiline_text((-left, -top), text, fill="white", **opts)
+        ImageDraw.Draw(ink).multiline_text((-left, -top), text, fill="white", stroke_fill=(12, 16, 21, 220), **opts)
         ink.thumbnail((w, h), Image.Resampling.LANCZOS)
         page.alpha_composite(ink, (x + (w - ink.width) // 2, y + (h - ink.height) // 2))
     return page
@@ -126,8 +140,17 @@ def still_visible(frame, current):
 
 
 def label_bounds(labels):
-    left, top, right, bottom = zip(*(item["box"] for item, _ in labels))
+    left, top, right, bottom = zip(*(item.get("background_box", item["box"]) for item, _ in labels))
     return min(left), min(top), max(right), max(bottom)
+
+
+def with_margin(item, scene):
+    # Deixa a transição do desfoque fora das letras, sem ler além da área selecionada.
+    x, y, r, b = item["box"]
+    pad = max(3, round(item["line"] * .22))
+    box = (max(0, x - pad), max(0, y - pad),
+           min(scene[2] - scene[0], r + pad), min(scene[3] - scene[1], b + pad))
+    return dict(item, background_box=box)
 
 
 def refresh_labels(scene, labels, originals, blur, frame=None):
@@ -136,6 +159,8 @@ def refresh_labels(scene, labels, originals, blur, frame=None):
     valid, backgrounds = [], [] if blur else None
     if not labels:
         return valid, backgrounds
+    if blur:
+        labels = [(with_margin(item, scene), text) for item, text in labels]
     # Uma única captura por atualização, mesmo em menus com muitos itens.
     dx, dy, r, b = label_bounds(labels)
     frame = frame.crop((dx, dy, r, b)) if frame is not None else win.capture((x + dx, y + dy, x + r, y + b))
@@ -145,7 +170,8 @@ def refresh_labels(scene, labels, originals, blur, frame=None):
         if current == original or still_visible(original, current):
             valid.append(label)
             if blur:
-                backgrounds.append(current)
+                l, t, r, b = label[0]["background_box"]
+                backgrounds.append(frame.crop((l - dx, t - dy, r - dx, b - dy)))
     return valid, backgrounds
 
 

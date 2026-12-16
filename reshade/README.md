@@ -4,9 +4,10 @@ Esta extensão permite traduzir um jogo em tela cheia exclusiva quando o Windows
 
 ## Compatibilidade
 
-- Testada com ReShade 6.8.0 em aplicativos próprios Direct3D 9 e 11 de 32 e 64 bits, em tela cheia a 1920 × 1080. Em Direct3D 9, o driver indicou bloqueio da captura externa. Em Direct3D 11, o DXGI confirmou tela cheia, mas o driver não indicou bloqueio. A tradução apareceu no quadro final nas quatro combinações. Não houve teste da extensão em jogos comerciais.
+- APIs suportadas incluem Direct3D 9, 11 e 12, Vulkan e OpenGL. Os testes usam aplicativos próprios de 32 e 64 bits a 1920 × 1080 com ReShade 6.8.0. A extensão não foi testada em jogos comerciais.
+- Em Direct3D 12 e Vulkan, a extensão aguarda a GPU antes de substituir uma textura em uso. Em cenas com muitas alterações, isso pode causar pequenas pausas. No OpenGL, a captura requer um contexto com buffer duplo e suporte a objetos de framebuffer.
 - Use somente em jogos que permitam o ReShade com extensões. Evite jogos competitivos, serviços com antitrapaça e títulos que proíbam modificações. Não desabilite proteções. A edição do ReShade com suporte completo a extensões é distribuída sem assinatura.
-- Requer saída SDR de 8 bits por canal, até 8.294.400 pixels, com no máximo 4096 pixels por eixo. A resolução da imagem deve coincidir com a área da janela em pixels físicos. HDR, Direct3D 12, OpenGL e Vulkan estão fora desta versão.
+- Requer saída SDR de 8 bits por canal, até 8.294.400 pixels, com no máximo 4096 pixels por eixo. A resolução da imagem deve coincidir com a área da janela em pixels físicos. HDR não é suportado.
 
 ## Como usar
 
@@ -14,7 +15,8 @@ Esta extensão permite traduzir um jogo em tela cheia exclusiva quando o Windows
 2. Copie apenas **MyTranslator.addon64** para um jogo de 64 bits ou **MyTranslator.addon32** para um jogo de 32 bits. Use a pasta de extensões configurada no ReShade, normalmente a pasta do executável junto à biblioteca do ReShade. A arquitetura é a do jogo. O pacote não inclui o ReShade.
 3. Abra o jogo e confirme que **MyTranslator** aparece na guia **Add-ons** do ReShade. Abra o MyTranslator, entre em **Gaming** e selecione a **janela do jogo**. A seleção de monitor usa a captura normal do Windows.
 4. Escolha o idioma, a área e o fundo. Clique em **Ligar tradução** e volte ao jogo. Mantenha a tela cheia exclusiva. O aplicativo procura a extensão quando a janela ocupa o monitor inteiro ou a captura do Windows está bloqueada. A indicação **ReShade ativo** aparece quando chegam imagens. O carregamento inicial do modelo pode demorar.
-5. Para parar, use **Desligar tradução** ou **Ctrl+Alt+F8** quando disponível. Para remover a extensão, feche o jogo e retire o arquivo MyTranslator.addon32 ou MyTranslator.addon64 da pasta de extensões.
+5. Com **Desfocado**, a tradução recebe contorno nas letras e mantém as cores da cena. **Escuro sólido** mantém a caixa escura. O efeito é aplicado pelo aplicativo MyTranslator. Atualize também o aplicativo ao trocar a extensão.
+6. Para parar, use **Desligar tradução** ou **Ctrl+Alt+F8** quando disponível. Para remover a extensão, feche o jogo e retire o arquivo MyTranslator.addon32 ou MyTranslator.addon64 da pasta de extensões.
 
 Se a leitura ficar pausada, confira a janela, a versão do ReShade, a arquitetura do jogo e a resolução. Quando a extensão fica dois segundos sem enviar imagens e o driver permite a captura normal, o aplicativo volta à sobreposição externa. Para tentar novamente, tire o foco do jogo e volte a ele.
 
