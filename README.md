@@ -7,6 +7,23 @@ Traduz aulas, quadrinhos e livros para outro idioma. O menu inicial leva a cada 
 - **Traduzir imagens**: tirinhas, quadrinhos e mangá com a tradução escrita dentro dos balões.
 - **Traduzir documentos**: livros e textos em PDF, EPUB, Word ou .txt, devolvidos no mesmo formato.
 
+## Primeiro teste com um arquivo pequeno
+
+Consulte os [requisitos](#requisitos) e abra o aplicativo pelo [inicializador do Windows](MyTranslator.bat). Para conferir a configuração sem esperar a tradução de um vídeo inteiro, use um arquivo de texto com duas frases curtas e uma linha em branco.
+
+1. Escolha **Traduzir documentos**, selecione o arquivo e defina o idioma de destino.
+2. Abra o resultado e compare as duas frases e a separação dos parágrafos com o original.
+3. Para testar a sincronização de legendas, use um vídeo curto com uma pausa entre duas falas. Compare o áudio, o texto exibido e os tempos do SRT.
+
+## Guia do código
+
+| Parte | Responsabilidade |
+| --- | --- |
+| [Interface](index.html) e [servidor](app.py) | Envio de arquivos e acompanhamento da fila |
+| [Vídeos](pipeline.py) e [áudio ao vivo](live.py) | Processamento das falas e sincronização |
+| [Imagens](images.py) e [documentos](documents.py) | Tratamento de regiões de texto e formatos de arquivo |
+| [Testes](test_pipeline.py) | Casos de segmentação de frases, sobreposição de falas, legendas e retomada |
+
 ## Usar
 
 1. Deixe o Ollama aberto e dê dois cliques em `MyTranslator.bat`.
