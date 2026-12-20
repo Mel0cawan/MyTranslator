@@ -946,6 +946,36 @@ def test_game_preview_filters_and_validates_each_result():
     assert gaming_fast.candidates(["¡Hola!", "こんにちは", "Bonjour"]) == []
 
 
+def test_game_fast_reuses_sentences_in_progressive_dialogue():
+    import gaming_fast
+    from unittest.mock import Mock
+    from types import SimpleNamespace
+    preview = gaming_fast.Preview.__new__(gaming_fast.Preview)
+    preview.tokenizer, preview.engine, preview.cache = Mock(), Mock(), {}
+    preview.tokenizer.encode.return_value = [["word"]]
+    preview.tokenizer.decode.side_effect = ["Espere!", "Vamos!", "AAA ou BBB?", "Só AAA."]
+    preview.engine.translate_batch.return_value = [SimpleNamespace(hypotheses=[["word"]])]
+    assert preview.translate(["Wait!"]) == {"Wait!": "Espere!"}
+    line = "Wait! Let's go!"
+    assert preview.translate([line]) == {line: "Espere! Vamos!"}
+    preview.tokenizer.encode.assert_called_with(["Let's go!"], out_type=str)
+    line = "Wait! Just leave it to me!"
+    assert preview.translate([line]) == {line: "Espere! Pode deixar comigo!"}
+    assert preview.engine.translate_batch.call_count == 2
+    assert gaming_fast.idiom("Leave me alone!") is None
+    sounds = "Mnnngh! Gasp!Hnnngh! Wheeze!"
+    assert preview.translate([sounds], english=True)[sounds] == "Mnnngh! *Ofega*! Hnnngh! *Respira com dificuldade*!"
+    assert gaming_fast.idiom("Gasp for air!") is None
+    assert gaming_fast.idiom("Huff, huff...") == "Huff, huff..."
+    assert gaming_fast.idiom("Don't get so down about it!") == "Não desanime por isso!"
+    assert gaming_fast.sentences("Wheeze...I can't run.") == ["Wheeze...", "I can't run."]
+    assert gaming_fast.idiom("Haha, leave this to me!") == "Haha, pode deixar comigo!"
+    line = "Pace chaser or front runner?"
+    assert preview.translate([line], english=True) == {line: "Pace Chaser ou Front Runner?"}
+    assert not preview.translate(["Late surger and end closer."])
+    assert gaming_fast.protect_styles("The front runner wins.")[1] == {}
+
+
 def test_game_fast_splits_dialogue_and_preserves_speaker_names():
     import gaming
     import gaming_fast
