@@ -921,6 +921,55 @@ def test_game_groups_dialogue_without_joining_buttons():
     assert layer.getpixel((0, 0))[3] == 0
 
 
+def test_game_motion_repairs_only_recent_local_ocr_losses():
+    import gaming
+    from collections import deque
+    history = deque(maxlen=3)
+    def scan(text, y=30):
+        item = dict(text=text, line=40, box=(50, y, 400, y+40))
+        gaming.stabilize_subtitles([item], history)
+        return item["text"]
+    original = "I'm running so fast!"
+    scan(original)
+    scan(original)
+    assert scan("I'm runing so fast!", 34) == original
+    assert scan("I'm running sofast!") == original
+    assert scan("I'm running sofast!", 100) != original
+    assert scan("I'm not running so fast!") != original
+    assert scan("Wait for 10 seconds!") != scan("Wait for 1 seconds!")
+
+
+def test_game_reading_time_keeps_last_line_separate():
+    import gaming
+    reading = gaming.ReadingTime()
+    rect = (0, 0, 1000, 400)
+    def line(text, out):
+        return [({"box": (20, 220, 900, 290), "line": 55, "text": text}, out)]
+    a = line("Come here!", "Venha aqui!")
+    b = line("Where are you?", "Onde você está?")
+    assert reading.extend(a, rect, 0) == a
+    result = reading.extend(b, rect, 1)
+    assert result[0] == b[0] and result[1][1] == "Anterior · Venha aqui!"
+    assert result[1][0]["box"][3] < b[0][0]["box"][1]
+    assert reading.extend(b, rect, 2.6) == b
+    assert not reading.extend([], rect, 4)
+    long_line = line("We have a long way to go!", "Vamos! " * 16)
+    reading.extend(long_line, rect, 5)
+    held = reading.extend([], rect, 12.5)
+    assert held[0][0]["reading"]
+    assert gaming.paint((1000, 400), held, "pt", []).getbbox()
+    assert not reading.extend([], rect, 13)
+
+
+def test_game_brazilian_progressive_keeps_nouns():
+    from gaming_fast import brazilian
+    assert brazilian("She is running!", "Ela está a correr!") == "Ela está correndo!"
+    assert brazilian("Here she is!", "Aqui está a mulher!") == "Aqui está a mulher!"
+    assert brazilian("Can you wait 5 minutes?", "Podes esperar 5 minutos?") == "Você pode esperar 5 minutos?"
+    assert brazilian("She'll go all out!", "Ela vai dar tudo certo!") == "Ela vai dar o máximo!"
+    assert brazilian("It'll all work out!", "Vai dar tudo certo!") == "Vai dar tudo certo!"
+
+
 def test_game_partial_lines_wait_for_confirmation():
     import gaming
     items = [{"text": t} for t in ("I can't bel", "Run!", "Inventory")]

@@ -4,6 +4,7 @@ import os
 import re
 import threading
 import time
+from difflib import SequenceMatcher
 from collections import deque
 from functools import lru_cache
 
@@ -112,6 +113,8 @@ def paint(size, labels, target, backgrounds=None, offset=(0, 0), ink_cache=None)
         x, y, r, b = block.get("background_box", block["box"])
         w, h = r - x, b - y
         x, y = x - offset[0], y - offset[1]
+        if block.get("reading"):
+            continue
         if backgrounds is None:
             ImageDraw.Draw(page).rounded_rectangle((x - 3, y - 2, x + w + 2, y + h + 1), 4, fill=(10, 16, 24, 245))
         else:
@@ -120,7 +123,7 @@ def paint(size, labels, target, backgrounds=None, offset=(0, 0), ink_cache=None)
         x, y, r, b = block["box"]
         w, h = r - x, b - y
         x, y = x - offset[0], y - offset[1]
-        key = (translation, target, w, h, block["line"], backgrounds is not None)
+        key = (translation, target, w, h, block["line"], backgrounds is not None, bool(block.get("reading")))
         if ink_cache is not None and key in ink_cache:
             ink = ink_cache[key]
             page.alpha_composite(ink, (x + (w - ink.width) // 2, y + (h - ink.height) // 2))
@@ -128,7 +131,8 @@ def paint(size, labels, target, backgrounds=None, offset=(0, 0), ink_cache=None)
         font, (lines,), step = fit(translation, [((0, 0), w, h)], path, block["line"] * .9, target in FONT)
         text = "\n".join(lines)
         spacing = max(1, round(step - font.size))
-        stroke = max(1, round(font.size / 20)) if backgrounds is not None else 0
+        stroke = (max(2, round(font.size / 12)) if block.get("reading") else
+                  max(1, round(font.size / 20)) if backgrounds is not None else 0)
         opts = dict(font=font, spacing=spacing, align="center", stroke_width=stroke)
         left, top, right, bottom = ImageDraw.Draw(page).multiline_textbbox((0, 0), text, **opts)
         # O Pillow pode devolver limites fracionários em linhas centralizadas.
@@ -215,6 +219,37 @@ def is_dialogue(text):
     return len(text) >= 18 or text.endswith((".", "?", "!", "。", "？", "！"))
 
 
+def stabilize_subtitles(detected, history):
+    """Recupera espaços e letras repetidas perdidos pelo OCR sem esperar outro quadro."""
+    raw = [(item["box"], item["text"]) for item in detected]
+    for item in detected:
+        box, text = item["box"], item["text"]
+        if len(text) < 16 or not text.isascii() or any(c.isdigit() for c in text):
+            continue
+        nearby = []
+        for frame in history:
+            match = next((s for bounds, s in frame
+                          if max(abs(a - b) for a, b in zip(box, bounds)) <= .4 * item["line"]), None)
+            if not match:
+                break
+            nearby.append(match)
+        for old in nearby:
+            if len(old) <= len(text):
+                continue
+            # Nunca substituir uma palavra inteira, uma negação ou uma fala que cresceu.
+            if (old.replace(" ", "") == text.replace(" ", "")
+                    and re.fullmatch(re.escape(old).replace(r"\ ", " ?"), text)
+                    and not re.search(r"\b[A-Za-z] [a-z]\b", old)):
+                item["text"] = old
+                break
+            if (len(nearby) >= 2 and nearby[0] == nearby[1] == old and len(old) == len(text) + 1
+                    and any(old[:m.start()] + old[m.start()+1:] == text
+                            for m in re.finditer(r"([a-z])\1", old))):
+                item["text"] = old
+                break
+    history.appendleft(raw)
+
+
 def ready_subtitles(detected, previous):
     """Evita traduzir cada prefixo durante a animação de escrita."""
     return [item for item in detected if item["text"] in previous
@@ -292,6 +327,42 @@ def metadata_label(text):
                 or text.startswith("©") or re.fullmatch(r"[\w&-]+,?\s+(?:inc|ltd|corp)\.", text, re.I))
 
 
+class ReadingTime:
+    """Mantém uma fala curta demais na tela sem atrasar nem cobrir a próxima."""
+    def __init__(self):
+        self.current = self.previous = None
+
+    def extend(self, labels, rect, now):
+        w, h = rect[2] - rect[0], rect[3] - rect[1]
+        dialogue = [(item["text"], out) for item, out in labels
+                    if item["box"][1] >= .35*h and len(out) >= 8
+                    and item["text"].endswith((".", "!", "?", "…"))]
+        active = max(dialogue, key=lambda pair: len(pair[0]), default=None)
+        if self.current and self.current[:2] != active:
+            self.previous, self.current = self.current, None
+        if self.previous and self.previous[2] <= now:
+            self.previous = None
+        if active and not self.current:
+            # Inclui a mudança de posição e breves falhas de leitura durante a animação.
+            deadline = now + min(12, max(2.5, .9 + len(active[1]) / 16))
+            if self.previous:
+                old = self.previous[0]
+                if self.previous[:2] == active:
+                    deadline = self.previous[2]
+                    self.previous = None
+                elif active[0].startswith(old) or SequenceMatcher(None, old, active[0]).ratio() > .88:
+                    self.previous = None
+            self.current = (*active, deadline)
+        if (not self.previous or h < 160 or w < 320
+                or any(item.get("background_box", item["box"])[1] < .30*h
+                       or item["text"] == self.previous[0] for item, _ in labels)):
+            return labels
+        source, text, _ = self.previous
+        box = (w//12, 4, w-w//12, int(.28*h))
+        extra = {"box": box, "line": round(.085*h), "text": source, "reading": True}
+        return labels + [(extra, "Anterior · " + text)]
+
+
 class Session:
     def __init__(self, source, target, area, state, stop, background="blur", fast=False):
         self.source, self.target, self.area = source, target, area
@@ -363,10 +434,12 @@ class Session:
     def recognize(self, detector):
         previous = last_scene = None
         last_texts = set()
+        history = deque(maxlen=3)
         while not self.stop.is_set():
             scene = self.scene
             if scene is not last_scene:
                 last_texts.clear()
+                history.clear()
             if scene is not last_scene or self.rescan.is_set():
                 previous, last_scene = None, scene
                 self.rescan.clear()
@@ -400,6 +473,8 @@ class Session:
             if self.scene is not scene or self.stop.is_set():
                 continue
             if self.area == "bottom":
+                if self.fast:
+                    stabilize_subtitles(detected, history)
                 ready = ready_subtitles(detected, last_texts)
                 last_texts = {item["text"] for item in detected}
                 if len(ready) != len(detected):
@@ -600,6 +675,7 @@ class Session:
                 self.state["hotkey"] = overlay.hotkey
                 self.state["status"] = "waiting"
                 shown = None
+                reading = ReadingTime()
                 ink_cache = {}
                 checked, refresh_at = None, 0
                 start = time.monotonic() + (2 if "rect" in self.source else 0)
@@ -612,6 +688,7 @@ class Session:
                         self.scene = (*rect,) if rect else None
                         self.state.update(count=0, detected=0)
                         overlay.hide()
+                        reading = ReadingTime()
                         ink_cache.clear()
                         shown = None
                         if rect and reader.ident is None:
@@ -625,6 +702,11 @@ class Session:
                     checked = output
                     labels, backgrounds = refresh_labels(*output, self.background == "blur",
                                                          self.channel.frame if self.channel else None)
+                    if self.fast and self.area == "bottom":
+                        if self.state.get("status") == "black":
+                            reading = ReadingTime()
+                        else:
+                            labels = reading.extend(labels, rect, time.monotonic())
                     refresh_at = time.monotonic() + .25
                     if shown == (labels, backgrounds):
                         continue

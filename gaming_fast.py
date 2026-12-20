@@ -60,11 +60,18 @@ def candidates(texts, english=False):
 
 def sentences(line):
     # O OPUS pode omitir uma das frases quando recebe várias de uma vez.
+    line = re.sub(r"(?<=[a-z]),(?=[a-z])", ", ", line)
     line = re.sub(r"(?:(?<=[!?])|(?<=\.\.\.))(?=[A-Z][a-z]|I\b)", " ", line)
     return re.split(r"(?<=[!?])\s+|(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\bDr\.)(?<=\.)\s+(?=[A-Z])", line)
 
 
 def idiom(source):
+    if re.fullmatch(r"now loading[. …]*", source, re.I):
+        return "Carregando..."
+    if re.fullmatch(r"wha{2,}t[!?]+", source, re.I):
+        return "O quê?!"
+    if re.fullmatch(r"if anything\.{2,}", source, re.I):
+        return "Muito pelo contrário..."
     # Sons isolados não precisam de inferência. Manter gritos sem encurtá-los.
     if re.fullmatch(r"huff(?:,\s*huff)+[!.]+", source, re.I):
         return source
@@ -99,6 +106,45 @@ def protect_styles(source):
     keys = dict(zip(names, ("AAA", "BBB", "CCC", "DDD")))
     masked = STYLE.sub(lambda m: keys[m.group().title()], source)
     return masked, {key: name for name, key in keys.items()}
+
+
+def brazilian(source, text):
+    """Adapta construções inequívocas do OPUS sem alterar números ou nomes."""
+    if not text:
+        return text
+    if re.search(r"\bI(?:'ll| will) plan\b", source, re.I):
+        text = re.sub(r"\bplaneio\b", "vou planejar", text)
+    for original, replacement in (
+        (r"\b([Ee]stá|[Ee]stava) a divertir-se\b", r"\1 se divertindo"),
+        (r"\bViste-o por ti mesmo\b", "Você viu com seus próprios olhos"),
+        (r"\blembras-te\b", "lembra"),
+        (r"\bquerias falar\b", "você queria falar"),
+        (r"\bTens (?:de|que) ", "Você precisa "),
+        (r"^Tens a certeza\b", "Tem certeza"),
+        (r"^Queres ", "Você quer "),
+        (r"^Podes ", "Você pode "),
+        (r"^Sabias que ", "Você sabia que "),
+        (r"^A sério([?!])", r"Sério\1"),
+        (r"\bpara ti\b", "para você"),
+        (r"\bcontigo\b", "com você"),
+        (r"\bexactamente\b", "exatamente"),
+        (r"\b(um|o) miúdo\b", r"\1 menino"),
+    ):
+        text = re.sub(original, replacement, text)
+    text = re.sub(r"\b([Ee]stou|[Ee]stamos|[Ee]stão|[Ee]stá|[Ee]stava|[Ee]stavam) a "
+                  r"(corre|treina|faze|tenta|espera|fala|dize|acontece|pensa|chega|sai|i|edita)r\b(?!-)",
+                  r"\1 \2ndo", text)
+    if re.search(r"\bgo all out\b", source, re.I):
+        text = text.replace("vai dar tudo certo", "vai dar o máximo")
+    if re.search(r"\bruns on (her|his) own\b", source, re.I):
+        text = text.replace("foge sozinh", "corre sozinh")
+    if re.search(r"\bon (her|his) own terms\b", source, re.I):
+        text = text.replace("em seus próprios termos", "do seu jeito")
+    if re.search(r", Trainer[,!?]", source):
+        text = text.replace(", Trainer", ", Treinador")
+    if re.search(r"\bI'm not interested\b", source, re.I):
+        text = re.sub(r"\bnão estou interessad[oa]\b", "não tenho interesse", text)
+    return text
 
 
 @lru_cache(maxsize=1)
@@ -139,6 +185,7 @@ class Preview:
                         text = ""
                     else:
                         text = MARKER.sub(lambda m: names[m.group()], text)
+                text = brazilian(source, text)
                 if (len(pieces) >= limit or "<unk>" in pieces or not any(c.isalpha() for c in text)
                         or len(text) > len(source) * 3 + 15 or not preserves_details(source, text)):
                     text = ""

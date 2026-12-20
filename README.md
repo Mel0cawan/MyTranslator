@@ -62,6 +62,8 @@ Ao abrir o painel Gaming, o programa prepara os modelos locais antes de começar
 
 Na área de diálogos, o Gaming aguarda a repetição do texto ou a pontuação final para evitar traduzir cada trecho enquanto as letras aparecem. Isso pode acrescentar uma leitura a falas sem pontuação.
 
+No modo rápido com **Diálogos nos 40% inferiores**, o Gaming compara até três leituras anteriores para recuperar espaços e letras repetidas. Algumas expressões são adaptadas ao português brasileiro. Se o jogo avançar cedo, a última fala pode continuar acima da nova com a indicação **Anterior**. A estimativa de leitura considera 16 caracteres por segundo mais 0,9 segundo para mudar o olhar, com uma meta de 2,5 a 12 segundos no total. A faixa cede espaço a outras traduções e guarda uma fala por vez. O jogo continua no ritmo normal.
+
 O iniciador baixa o [modelo inglês–português 1.9 do Argos](https://argos-net.com/v1/translate-en_pt-1_9.argosmodel) ao atualizar as dependências e verifica sua integridade. Se o download falhar, o Gemma continua disponível. Para repetir a instalação, execute `.venv\Scripts\python gaming_fast.py` na pasta do projeto. O modelo original é [OPUS-MT](https://aclanthology.org/2020.eamt-1.61/), de Jörg Tiedemann e Santhosh Thottingal, licenciado sob [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 Se uma fala desaparecer durante a tradução, abra **Últimas falas traduzidas** no painel Gaming. As seis traduções mais recentes ficam em memória até desligar o modo, inclusive quando chegam tarde demais para exibição sobre o original. Frases muito rápidas podem passar sem reconhecimento. A velocidade depende do hardware, da quantidade de texto e do carregamento do modelo. A tradução de tela compartilha a GPU com a fila e a legenda ao vivo.
