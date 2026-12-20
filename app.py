@@ -49,6 +49,7 @@ live = {"on": False, "status": "", "error": "", "target": "", "program": "", "li
 live_stop = threading.Event()
 game = {"on": False, "status": "", "error": "", "count": 0, "detected": 0, "hotkey": False}
 game_stop = threading.Event()
+game_preparing = threading.Lock()
 
 
 class Cancelled(Exception):
@@ -431,11 +432,24 @@ class GamingOptions(BaseModel):
     target: str
     area: Literal["full", "bottom"] = "full"
     background: Literal["blur", "dark"] = "blur"
+    fast: bool = False
+
+
+def prepare_gaming():
+    try:
+        gaming.prepare()
+    except Exception:
+        # O início normal tenta carregar novamente e informa qualquer erro na interface.
+        traceback.print_exc()
+    finally:
+        game_preparing.release()
 
 
 @app.get("/api/gaming/sources")
 def gaming_sources(response: Response):
     response.headers["Cache-Control"] = "no-store"
+    if not game["on"] and game_preparing.acquire(blocking=False):
+        threading.Thread(target=prepare_gaming, daemon=True).start()
     return [{"id": item["id"], "name": item["name"]} for item in gaming.win.sources()]
 
 
@@ -465,6 +479,8 @@ def run_game(session):
 
 @app.post("/api/gaming")
 def gaming_start(options: GamingOptions):
+    if options.fast and options.target != "pt":
+        raise HTTPException(422, "O modo rápido traduz do inglês para português.")
     source = next((s for s in gaming.win.sources() if s["id"] == options.source), None)
     if source is None or options.target not in LANGUAGES:
         raise HTTPException(422, "Atualize a lista e selecione uma janela ou monitor e um idioma.")
@@ -473,8 +489,9 @@ def gaming_start(options: GamingOptions):
     try:
         game_stop.clear()
         game.update(on=True, status="loading", error="", count=0, detected=0, hotkey=False, blocked=False, addon=False, recent=[],
+                    previews=0, preview_error=False, review_slow=False, fast=options.fast,
                     source=options.source, target=options.target, area=options.area, background=options.background)
-        session = gaming.Session(source, options.target, options.area, game, game_stop, options.background)
+        session = gaming.Session(source, options.target, options.area, game, game_stop, options.background, options.fast)
         threading.Thread(target=run_game, args=(session,), daemon=True).start()
     except Exception:
         game["on"] = False

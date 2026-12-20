@@ -5,6 +5,7 @@ import re
 import threading
 import time
 from collections import deque
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -12,11 +13,13 @@ from PIL import Image, ImageDraw, ImageFilter
 
 import gaming_win as win
 import gaming_addon
+import gaming_fast
 from images import CJK, FONT, FONTS, SIGN, fit, same_text
 from pipeline import (IMAGE_TRANSLATOR, TRANSLATOR, IncompleteTranslation, UserError, has_model,
                       ollama, release_model, translate_line, translation_session)
 
 
+@lru_cache(maxsize=1)
 def screen_detector():
     # A configuração de quadrinhos ampliaria uma faixa de legenda até 736 px de altura.
     from rapidocr import RapidOCR
@@ -24,6 +27,18 @@ def screen_detector():
                             "Det.limit_type": "max", "Det.limit_side_len": 1536,
                             "EngineConfig.onnxruntime.intra_op_num_threads": min(5, max(3, (os.cpu_count() or 1) // 3)),
                             "EngineConfig.onnxruntime.inter_op_num_threads": 1})
+
+
+def prepare():
+    """Carrega apenas os modelos ao abrir o painel, sem capturar a tela."""
+    detector = screen_detector()
+    # RapidOCR 3.10 adia a criação das sessões ONNX até a primeira imagem.
+    for name in ("_load_det_model", "_load_rec_model"):
+        load = getattr(detector, name, None)
+        if load:
+            load()
+    if gaming_fast.installed():
+        gaming_fast.models()
 
 
 def blocks(found, size):
@@ -61,8 +76,9 @@ def blocks(found, size):
             gap = y - bottom
             aligned = min(abs(x - left), abs((x + r - left - right) / 2)) <= h
             related = len(block["text"]) >= (8 if CJK.search(block["text"]) else 18)
+            overlap = .35 if text[0].islower() and abs(x - left) <= h / 2 else .2
             if (aligned and related and not block["text"].endswith((".", "!", "?", "。", "！", "？"))
-                    and -.2 * h <= gap <= .65 * h and .7 <= h / block["line"] <= 1.4
+                    and -overlap * h <= gap <= .65 * h and .7 <= h / block["line"] <= 1.4
                     and min(right, r) - max(left, x) >= .5 * min(r - x, right - left)):
                 block["box"] = (min(left, x), top, max(right, r), b)
                 block["text"] += ("" if CJK.search(text) else " ") + text
@@ -199,6 +215,24 @@ def is_dialogue(text):
     return len(text) >= 18 or text.endswith((".", "?", "!", "。", "？", "！"))
 
 
+def ready_subtitles(detected, previous):
+    """Evita traduzir cada prefixo durante a animação de escrita."""
+    return [item for item in detected if item["text"] in previous
+            or item["text"].rstrip('”"’)]').endswith((".", "?", "!", "…", "。", "？", "！"))]
+
+
+def speaker_label(item, detected):
+    """Nome destacado acima da fala, como em caixas de diálogo de RPGs."""
+    words = item["text"].split()
+    if not 1 <= len(words) <= 3 or not all(w.isalpha() and w.istitle() for w in words):
+        return False
+    x, _, r, bottom = item["box"]
+    height = item["line"]
+    return any(.4 * height < other["box"][1] - bottom < 2.5 * height
+               and other["box"][0] < r and other["box"][2] > x and is_dialogue(other["text"])
+               for other in detected)
+
+
 MENU_PT = {
     "new game": "Novo jogo", "continue": "Continuar", "resume": "Retomar", "resume game": "Retomar jogo",
     "load game": "Carregar jogo", "save game": "Salvar jogo", "save": "Salvar", "load": "Carregar",
@@ -207,6 +241,10 @@ MENU_PT = {
     "main menu": "Menu principal", "return to title": "Voltar ao título", "back": "Voltar",
     "credits": "Créditos", "quit": "Sair", "exit": "Sair", "exit game": "Sair do jogo",
     "menu": "Menu", "help": "Ajuda", "close": "Fechar", "cancel": "Cancelar", "confirm": "Confirmar",
+    "change outfit": "Trocar roupa", "to title screen": "Voltar ao título", "log": "Histórico",
+    "inventory": "Inventário", "profile": "Perfil", "friends": "Amigos", "next": "Avançar",
+    "account link": "Vincular conta", "data link": "Vincular dados", "enter code": "Inserir código",
+    "trophy room": "Sala de troféus", "agenda": "Agenda", "glossary": "Glossário",
     "support": "Suporte", "privacy policy": "Política de privacidade", "terms of use": "Termos de uso",
     "quit game": "Sair do jogo", "exit to desktop": "Sair para a área de trabalho",
     "press any key": "Pressione qualquer tecla", "press start": "Pressione Start",
@@ -255,8 +293,9 @@ def metadata_label(text):
 
 
 class Session:
-    def __init__(self, source, target, area, state, stop, background="blur"):
+    def __init__(self, source, target, area, state, stop, background="blur", fast=False):
         self.source, self.target, self.area = source, target, area
+        self.fast = fast
         self.state, self.stop = state, stop
         self.background = background
         self.scene = None
@@ -269,6 +308,9 @@ class Session:
         self.latest = None
         self.ready = threading.Event()
         self.rescan = threading.Event()
+        self.preview = None
+        self.output_lock = threading.Lock()
+        self.reviewed = {}
 
     def read(self):
         try:
@@ -280,6 +322,11 @@ class Session:
             self.stop.set()
 
     def scan(self, detector=None):
+        if self.fast:
+            self.watch(detector)
+            if self.error:
+                raise self.error
+            return
         # Inicializa o OCR em paralelo com o modelo. Só a thread atual chama o Ollama.
         watcher = threading.Thread(target=self.watch, args=(detector,), daemon=True)
         watcher.start()
@@ -300,6 +347,13 @@ class Session:
     def watch(self, detector):
         try:
             with win.physical_pixels():
+                if detector is None and self.target == "pt" and gaming_fast.installed():
+                    try:
+                        self.preview = gaming_fast.Preview()
+                    except (ImportError, OSError, RuntimeError, ValueError):
+                        self.state["preview_error"] = True
+                if self.fast and not self.preview:
+                    raise UserError("Modelo rápido ausente. Execute .venv\\Scripts\\python gaming_fast.py ou use o modo com revisão.")
                 self.recognize(detector if detector is not None else screen_detector())
         except Exception as exc:
             self.error = exc
@@ -308,8 +362,11 @@ class Session:
 
     def recognize(self, detector):
         previous = last_scene = None
+        last_texts = set()
         while not self.stop.is_set():
             scene = self.scene
+            if scene is not last_scene:
+                last_texts.clear()
             if scene is not last_scene or self.rescan.is_set():
                 previous, last_scene = None, scene
                 self.rescan.clear()
@@ -342,17 +399,66 @@ class Session:
                 detected = blocks(detector(pixels, use_cls=False), frame.size)
             if self.scene is not scene or self.stop.is_set():
                 continue
+            if self.area == "bottom":
+                ready = ready_subtitles(detected, last_texts)
+                last_texts = {item["text"] for item in detected}
+                if len(ready) != len(detected):
+                    previous = None  # Confirme também se o fundo parou de mudar.
+                detected = ready
             # A próxima leitura substitui a anterior mesmo durante uma inferência demorada.
             originals = {item["box"]: frame.crop(item["box"]) for item in detected}
-            self.latest = (scene, channel, detected, originals)
-            if self.state.get("status") == "loading":
-                self.publish(scene, detected, originals, menu_translations(detected, self.target))
+            direct = menu_translations(detected, self.target)
+            if self.preview:
+                try:
+                    eligible = [i for i in detected if not metadata_label(i["text"])
+                                and not (self.area == "bottom" and speaker_label(i, detected))]
+                    drafts = self.preview.translate((i["text"] for i in eligible
+                                                     if not self.fast or i["text"] not in direct), english=self.fast)
+                    for item in eligible:
+                        if item["text"] in drafts and item["text"] not in direct:
+                            item["preview"] = drafts[item["text"]]
+                except (OSError, RuntimeError, ValueError):
+                    if self.fast:
+                        raise UserError("Erro no modelo rápido. Use a tradução com revisão.")
+                    self.preview = None
+                    self.state["preview_error"] = True
+            if self.scene is not scene or self.stop.is_set():
+                continue
+            with self.output_lock:
+                if not self.latest or self.latest[0] is not scene:
+                    self.reviewed = {}
+                if self.fast:
+                    prior = {i["text"] for i in self.latest[2]} if self.latest and self.latest[0] is scene else set()
+                    new = [i["preview"] for i in detected if "preview" in i and i["text"] not in prior
+                           and is_dialogue(i["text"]) and not same_text(i["text"], i["preview"])]
+                    if new:
+                        self.state["recent"] = (new[::-1] + self.state.get("recent", []))[:6]
+                    if self.state.get("status") != "black":
+                        self.state["status"] = "watching"
+                self.latest = (scene, channel, detected, originals)
+                if self.preview or self.state.get("status") == "loading":
+                    self.reviewed = {i["text"]: self.reviewed[i["text"]] for i in detected if i["text"] in self.reviewed}
+                    self._display(scene, detected, originals, self.reviewed | direct)
             self.ready.set()
             self.stop.wait(.05)
 
     def publish(self, scene, detected, originals, visible):
-        labels = [(item, visible[item["text"]]) for item in detected
-                  if item["text"] in visible and not same_text(item["text"], visible[item["text"]])]
+        with self.output_lock:
+            if self.latest and self.latest[2] is not detected:
+                return
+            self.reviewed = visible.copy()
+            self._display(scene, detected, originals, visible)
+
+    def _display(self, scene, detected, originals, visible):
+        labels = []
+        previews = 0
+        for item in detected:
+            text = item["text"]
+            value = visible.get(text, item.get("preview"))
+            if value and not same_text(text, value):
+                labels.append((item, value))
+                previews += text not in visible
+        self.state["previews"] = 0 if self.fast else previews
         self.output = (scene, labels, [originals[item["box"]] for item, _ in labels])
         self.state["detected"] = len(detected)
 
@@ -416,6 +522,14 @@ class Session:
                 dialogue = is_dialogue(text)
                 try:
                     translated = translate_line(text, list(history) if dialogue else [], self.target, "game")
+                    self.state["review_slow"] = False
+                except TimeoutError:
+                    if not self.preview:
+                        raise
+                    self.state["review_slow"] = True
+                    self.stop.wait(2)
+                    self.rescan.set()
+                    break
                 except IncompleteTranslation:
                     translated = text
                 if self.scene is not scene or self.stop.is_set():

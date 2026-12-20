@@ -9,6 +9,8 @@ fc /b requirements.txt .venv\instalado >nul 2>&1 || (
     py -3 -m venv .venv || goto erro
   )
   .venv\Scripts\python -m pip install -r requirements.txt || goto erro
+  echo Preparando previa local do Gaming em portugues...
+  .venv\Scripts\python gaming_fast.py || echo Previa indisponivel. A traducao pelo Ollama continua ativa.
   copy /y requirements.txt .venv\instalado >nul
 )
 echo O MyTranslator esta aberto. Feche esta janela para encerrar.

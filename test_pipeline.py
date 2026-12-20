@@ -921,6 +921,107 @@ def test_game_groups_dialogue_without_joining_buttons():
     assert layer.getpixel((0, 0))[3] == 0
 
 
+def test_game_partial_lines_wait_for_confirmation():
+    import gaming
+    items = [{"text": t} for t in ("I can't bel", "Run!", "Inventory")]
+    assert gaming.ready_subtitles(items, {"I can't", "Inventory"}) == items[1:]
+    assert gaming.ready_subtitles(items, {i["text"] for i in items}) == items
+    raw = game_ocr((30, 10, 410, 70, "They were heavy, weren't"), (29, 55, 115, 115, "they?"))
+    assert gaming.blocks(raw, (500, 180))[0]["text"] == "They were heavy, weren't they?"
+
+
+def test_game_preview_filters_and_validates_each_result():
+    import gaming_fast
+    from unittest.mock import Mock
+    from types import SimpleNamespace
+    preview = gaming_fast.Preview.__new__(gaming_fast.Preview)
+    preview.tokenizer, preview.engine, preview.cache = Mock(), Mock(), {}
+    preview.tokenizer.encode.return_value = [["We", "go"], ["Stay", "here"]]
+    preview.tokenizer.decode.side_effect = ["Vamos▁agora!", "Fique 12 aqui."]
+    preview.engine.translate_batch.return_value = [SimpleNamespace(hypotheses=[[word]]) for word in ("Vamos", "Fique")]
+    lines = ["We go now!", "Stay here", "We go now!", "Olá!", "https://example.org"]
+    for _ in range(2):
+        assert preview.translate(lines) == {"We go now!": "Vamos agora!"}
+    preview.engine.translate_batch.assert_called_once()
+    assert gaming_fast.candidates(["¡Hola!", "こんにちは", "Bonjour"]) == []
+
+
+def test_game_fast_splits_dialogue_and_preserves_speaker_names():
+    import gaming
+    import gaming_fast
+    assert gaming_fast.sentences("Dr. Reed! Are you ready? I'm here.") == ["Dr. Reed!", "Are you ready?", "I'm here."]
+    lines = gaming.blocks(game_ocr((20, 10, 200, 50, "Winter Rose"), (15, 105, 310, 145, "Let's get going!")), (400, 200))
+    assert gaming.speaker_label(lines[0], lines)
+    assert not gaming.speaker_label(lines[1], lines)
+
+
+def test_game_fast_path_skips_ollama_and_keeps_recent_dialogue():
+    import gaming
+    from PIL import Image
+    from threading import Event
+    from unittest.mock import Mock, patch
+    session = gaming.Session({}, "pt", "bottom", {}, Event(), fast=True)
+    session.scene = (0, 0, 320, 90)
+    session.preview = Mock()
+    session.preview.translate.return_value = {"Are we there yet?": "Já chegamos?"}
+    def capture(rect):
+        if session.output:
+            session.stop.set()
+        return Image.new("RGB", (320, 90), "white")
+    with patch.object(gaming.win, "bounds", return_value=session.scene), patch.object(gaming.win, "capture", capture), \
+            patch.object(gaming.win, "capture_blocked", return_value=False), patch.object(gaming, "ollama") as chat, \
+            patch.object(gaming, "translate_line") as translate:
+        session.scan(lambda *a, **kw: game_ocr((5, 20, 300, 58, "Are we there yet?")))
+    assert session.state["recent"] == ["Já chegamos?"] and not session.state["previews"]
+    assert session.output[1][0][1] == "Já chegamos?"
+    chat.assert_not_called()
+    translate.assert_not_called()
+
+
+def test_game_preview_yields_to_review_and_never_revives_stale_text():
+    import gaming
+    from threading import Event
+    session = gaming.Session({}, "pt", "full", {}, Event())
+    box = (0, 0, 300, 40)
+    detected = [{"text": "Are you sure?", "box": box, "preview": "Tem certeza?"}]
+    originals = {box: None}
+    session.publish(None, detected, originals, {})
+    assert session.state["previews"] == 1
+    session.publish(None, detected, originals, {"Are you sure?": "Você tem certeza?"})
+    assert not session.state["previews"] and session.output[1][0][1] == "Você tem certeza?"
+    session.latest = (None, None, [], {})
+    session.publish(None, session.latest[2], {}, {})
+    session.publish(None, detected, originals, {})
+    assert not session.output[1]
+
+
+def test_game_preview_survives_timeout_and_is_replaced_after_retry():
+    import gaming
+    from threading import Event
+    from unittest.mock import patch
+    session = gaming.Session({}, "pt", "full", {}, Event())
+    session.scene = (0, 0, 300, 60)
+    session.preview = object()
+    box = (0, 0, 300, 40)
+    def batch():
+        return (session.scene, None, [{"text": "Go now!", "box": box, "preview": "Vá!"}], {box: None})
+    session.latest = batch()
+    session.ready.set()
+    def retry(delay):
+        assert session.state["review_slow"] and session.output[1][0][1] == "Vá!"
+        session.latest = batch()
+        session.ready.set()
+    def wait(timeout):
+        if not session.ready.is_set():
+            session.stop.set()
+        return session.ready.is_set()
+    with patch.object(session.stop, "wait", side_effect=retry), patch.object(session.ready, "wait", side_effect=wait), \
+            patch.object(gaming.win, "bounds", return_value=session.scene), patch.object(gaming.win, "capture", return_value=None), \
+            patch.object(gaming, "translate_line", side_effect=[TimeoutError(), "Vá agora!"]):
+        session.translate_latest()
+    assert not session.state["review_slow"] and session.output[1][0][1] == "Vá agora!"
+
+
 def test_game_compact_translation_preserves_context_and_checks_details():
     from unittest.mock import patch
     previous = [{"text": "Here!", "translation": "Aqui!"}]
@@ -1232,7 +1333,7 @@ def test_game_skips_menu_after_scene_change():
         return Image.new("RGB", (80, 20), "black")
     def ocr(*a, **kw):
         return game_ocr(*[(10, y, 90, y+20, label) for y, label in
-                          zip((10, 60, 110, 160), ("Play", "Inventory", "Map", "Exit"))])
+                          zip((10, 60, 110, 160), ("Play", "Equipment", "Map", "Exit"))])
     detected = gaming.blocks(ocr(), (300, 200))
     originals = {item["box"]: Image.new("RGB", (80, 20), "white") for item in detected}
     session.latest = (session.scene, None, detected, originals)

@@ -503,11 +503,16 @@ button:disabled { cursor:default; }
           <option value="bottom">Diálogos nos 40% inferiores</option>
         </select></label>
         <label>Traduzir para<select id="game-target" required></select></label>
+        <label id="game-engine-label">Tradução<select id="game-engine">
+          <option value="review">Automática com revisão do Gemma</option>
+          <option value="fast">Rápida · inglês → português · CPU</option>
+        </select></label>
         <label>Fundo da tradução<select id="game-background">
           <option value="blur">Desfocado</option>
           <option value="dark">Escuro sólido</option>
         </select></label>
       </div>
+      <p class="hint" id="game-engine-hint"></p>
       <p class="hint" id="game-hint">Em janela, a leitura pausa quando o jogo perde o foco. Em um monitor, tudo que estiver visível na área escolhida pode ser lido, inclusive notificações. As capturas ficam apenas na memória.</p>
       <div class="actions">
         <button class="primary" id="game-start">Ligar tradução</button>
@@ -850,6 +855,16 @@ async function loadGameSources() {
   } catch (e) { $("#game-error").textContent = e.message; }
 }
 
+function gameEngineInfo() {
+  const pt = $("#game-target").value === "pt";
+  $("#game-engine-label").hidden = $("#game-engine-hint").hidden = !pt;
+  if (!pt) $("#game-engine").value = "review";
+  $("#game-engine-hint").textContent = $("#game-engine").value === "fast"
+    ? "Traduz em lote na CPU, sem usar o Ollama. Nomes e falas podem perder contexto."
+    : "Textos em inglês podem aparecer em prévia enquanto o Gemma revisa a tradução com contexto.";
+}
+$("#game-target").onchange = $("#game-engine").onchange = gameEngineInfo;
+
 function renderGame() {
   const active = game.on, stopping = game.status === "stopping";
   $("#game-link").classList.toggle("running", active);
@@ -862,8 +877,10 @@ function renderGame() {
     $("#game-area").value = game.area;
     $("#game-background").value = game.background;
     $("#game-target").value = game.target;
+    $("#game-engine").value = game.fast ? "fast" : "review";
     $("#game-source").value = game.source;
   }
+  gameEngineInfo();
   const states = {loading:"Preparando o tradutor…", waiting:"Aguardando a janela selecionada", black:"Imagem escura. Se persistir, tente janela sem bordas.",
     blocked:"Leitura pausada. O Windows não disponibilizou a imagem da tela.",
     reading:"Lendo a tela…", translating:"Traduzindo…", watching:"Tradução ligada", stopping:"Encerrando…"};
@@ -871,7 +888,10 @@ function renderGame() {
   $("#game-detail").textContent = !active ? gameIdle : stopping ? "Concluindo a operação em curso." :
     (game.status === "blocked" ? "Use a janela do jogo com a extensão MyTranslator para ReShade em jogos compatíveis ou tente tela cheia sem bordas. Volte ao jogo para retomar." :
      game.status === "waiting" ? "Volte ao jogo para iniciar a leitura." :
-      `${game.addon ? "ReShade ativo · " : ""}Textos detectados: ${game.detected} · Sobreposições: ${game.count}.`) +
+      `${game.addon ? "ReShade ativo · " : ""}Textos detectados: ${game.detected} · Sobreposições: ${game.count}.` +
+      (game.previews ? ` Prévias em revisão: ${game.previews}.` : "") +
+      (game.review_slow ? " Revisão atrasada. As prévias continuam ativas." : "") +
+      (game.preview_error ? " Prévia indisponível. Usando apenas o Ollama." : "")) +
     (game.hotkey ? " Ctrl+Alt+F8 desliga a tradução." : " Use o botão acima para desligar.");
   $("#game-error").textContent = game.error || "";
   const recent = active && !stopping ? game.recent || [] : [];
@@ -901,7 +921,7 @@ $("#game-form").onsubmit = async e => {
   $("#game-start").disabled = true;
   try {
     await api("gaming", json({source:$("#game-source").value, target:$("#game-target").value,
-      area:$("#game-area").value, background:$("#game-background").value}));
+      area:$("#game-area").value, background:$("#game-background").value, fast:$("#game-engine").value === "fast"}));
     await pollGame();
   } catch (err) { $("#game-error").textContent = err.message; }
   finally { $("#game-start").disabled = false; }
@@ -1583,6 +1603,7 @@ addEventListener("hashchange", route);
   $("#target").append(...Object.entries(languages).map(([code, name]) => el("option", { value: code }, name)));
   $("#live-target").append(...Object.entries(languages).map(([code, name]) => el("option", { value: code }, name)));
   $("#game-target").append(...Object.entries(languages).map(([code, name]) => el("option", { value: code }, name)));
+  gameEngineInfo();
   pollGame();
   $("#files-target").append(...Object.entries(languages).map(([code, name]) => el("option", { value: code }, name)));
   choices($("#version"), [["translated", "Traduzida"], ["original", "Original"]], version, v => { version = v; showPage(); });
