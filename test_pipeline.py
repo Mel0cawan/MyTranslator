@@ -937,6 +937,15 @@ def test_game_motion_repairs_only_recent_local_ocr_losses():
     assert scan("I'm running sofast!", 100) != original
     assert scan("I'm not running so fast!") != original
     assert scan("Wait for 10 seconds!") != scan("Wait for 1 seconds!")
+    original = "I... I can keep going till tomorrow!"
+    scan(original)
+    assert scan("l... I can keep goingtill tomorrow!") == original
+    assert scan("I..I can keep going till tomorrow!") == original
+    assert scan("I... I can't keep going till tomorrow!") != original
+    assert scan("HIII, CASTLE!") == scan("HIII,CASTLE!")
+    assert scan("TElO! Did you see that?") == "TEIO! Did you see that?"
+    assert scan("l've got to focus!") == "I've got to focus!"
+    assert scan("AlCapone") == "AlCapone"
 
 
 def test_game_reading_time_keeps_last_line_separate():
@@ -961,6 +970,44 @@ def test_game_reading_time_keeps_last_line_separate():
     assert not reading.extend([], rect, 13)
 
 
+def test_game_reading_time_preserves_split_dialogue_and_short_replies():
+    import gaming
+    reading = gaming.ReadingTime()
+    rect = (0, 0, 1000, 400)
+    def line(y, source, target):
+        return ({"box": (100, y, 900, y + 40), "line": 40, "text": source}, target)
+    first = line(200, "Ready for the next round?", "Tudo pronto para a próxima rodada?")
+    second = line(250, "Yes!", "Sim!")
+    third = line(220, "Go!", "Vai!")
+    assert reading.extend([first, second], rect, 0) == [first, second]
+    labels = reading.extend([third], rect, 1)
+    assert labels[0] == third and [item["text"] for item, _ in labels[1:]] == [
+        first[0]["text"], second[0]["text"]]
+    assert labels[1][0]["box"][3] < labels[2][0]["box"][1]
+    # A perda de um quadro não elimina a fala anterior nem reinicia seu prazo.
+    assert reading.extend([first, second], rect, 1.2)[-1][0]["text"] == "Go!"
+    assert len(reading.extend([third], rect, 2.6)) == 2
+    assert reading.extend([third], rect, 3.1) == [third]
+    assert not reading.extend([], rect, 3.6)
+
+
+def test_game_reading_time_does_not_duplicate_progressive_text():
+    import gaming
+    reading = gaming.ReadingTime()
+    rect = (0, 0, 1000, 400)
+    partial = {"box": (100, 215, 850, 280), "text": "Wait!"}
+    full = dict(partial, text="Wait! Don't leave!")
+    reading.extend([(partial, "Espere!")], rect, 1)
+    final = [(full, "Espere! Não vá!")]
+    assert reading.extend(final, rect, 1.5) == final
+    icon = [({"box": (0, 0, 55, 40), "text": "On"}, "Ativo")]
+    assert len(reading.extend(icon, rect, 2)) == 2
+    menu = [({"box": (230, 0, 710, 60), "text": "Options"}, "Opções")]
+    assert reading.extend(menu, rect, 2.1)[1][0]["box"][1] > 60
+    menu[0][0]["box"] = (230, 0, 710, 125)
+    assert reading.extend(menu, rect, 2.2) == menu
+
+
 def test_game_brazilian_progressive_keeps_nouns():
     from gaming_fast import brazilian
     assert brazilian("She is running!", "Ela está a correr!") == "Ela está correndo!"
@@ -968,6 +1015,33 @@ def test_game_brazilian_progressive_keeps_nouns():
     assert brazilian("Can you wait 5 minutes?", "Podes esperar 5 minutos?") == "Você pode esperar 5 minutos?"
     assert brazilian("She'll go all out!", "Ela vai dar tudo certo!") == "Ela vai dar o máximo!"
     assert brazilian("It'll all work out!", "Vai dar tudo certo!") == "Vai dar tudo certo!"
+    assert brazilian("Fight tooth and nail!", "Lute contra dentes e pregos!") == "Lute com unhas e dentes!"
+    assert brazilian("It's an eye-opener.", "Isso abriu meus olhos.") == "Isso abriu meus olhos."
+
+
+def test_game_fast_keeps_small_last_word_with_dialogue():
+    import gaming
+    from collections import deque
+    head = "I noticed it during the race. She wasn't running particularly"
+    for left, count in [(30, 1), (250, 2)]:
+        lines = gaming.blocks(game_ocr((30, 100, 750, 160, head),
+                                      (left, 164, left+80, 198, "fast.")), (900, 300))
+        gaming.stabilize_subtitles(lines, deque(maxlen=3))
+        assert len(lines) == count
+        if count == 1:
+            assert lines[0]["text"] == head + " fast."
+            assert lines[0]["box"] == (30, 100, 750, 198)
+
+
+def test_game_progressive_dialogue_shows_complete_sentences_immediately():
+    import gaming
+    line = {"text": "Wait! Dr. Reed is here. She's", "box": (0, 10, 400, 50)}
+    assert not gaming.ready_subtitles([line], set())
+    first, = gaming.ready_subtitles([line], set(), progressive=True)
+    assert first == dict(line, text="Wait! Dr. Reed is here.", partial=True)
+    assert line["text"].endswith("She's")
+    assert gaming.ready_subtitles([line], {line["text"]}, progressive=True) == [line]
+    assert not gaming.ready_subtitles([{"text": "Dr. Reed"}], set(), progressive=True)
 
 
 def test_game_partial_lines_wait_for_confirmation():

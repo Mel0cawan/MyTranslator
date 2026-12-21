@@ -219,12 +219,36 @@ def is_dialogue(text):
     return len(text) >= 18 or text.endswith((".", "?", "!", "。", "？", "！"))
 
 
+def dialogue_key(text):
+    # O OCR alterna entre I e l no pronome inglês e perde pontos nas hesitações.
+    text = re.sub(r"^[Il](?:\.{2,}\s*| )I\b", "I... I", text)
+    return re.sub(r"\.{2,}", "...", text.replace(" ", ""))
+
+
 def stabilize_subtitles(detected, history):
     """Recupera espaços e letras repetidas perdidos pelo OCR sem esperar outro quadro."""
+    # Uma última palavra curta costuma receber uma caixa menor que as linhas acima.
+    for i in range(len(detected) - 1, 0, -1):
+        head, tail = detected[i-1:i+1]
+        if (len(head["text"]) < 55 or not head["text"][-1].isalpha()
+                or not re.fullmatch(r"[a-z]{2,16}[.!?]+", tail["text"])):
+            continue
+        x, y, r, b = head["box"]
+        left, top, right, bottom = tail["box"]
+        h = head["line"]
+        if (abs(left-x) <= .65*h and right <= r and -.45*h <= top-b <= .8*h
+                and bottom > b and .48*h <= tail["line"] <= 1.35*h):
+            head["text"] += " " + tail["text"]
+            head["box"] = (min(left, x), y, r, bottom)
+            detected.pop(i)
     raw = [(item["box"], item["text"]) for item in detected]
     for item in detected:
         box, text = item["box"], item["text"]
-        if len(text) < 16 or not text.isascii() or any(c.isdigit() for c in text):
+        # Um l minúsculo entre maiúsculas costuma ser o I de um nome em caixa alta.
+        text = re.sub(r"\b[A-Z]{2,}l[A-Z]+\b", lambda m: m[0].replace("l", "I"), text)
+        text = re.sub(r"(?<!\w)l(?='(?:ve|ll|m|d)\b)", "I", text)
+        item["text"] = text
+        if len(text) < 8 or not text.isascii() or any(c.isdigit() for c in text):
             continue
         nearby = []
         for frame in history:
@@ -233,15 +257,16 @@ def stabilize_subtitles(detected, history):
             if not match:
                 break
             nearby.append(match)
-        for old in nearby:
-            if len(old) <= len(text):
-                continue
-            # Nunca substituir uma palavra inteira, uma negação ou uma fala que cresceu.
-            if (old.replace(" ", "") == text.replace(" ", "")
-                    and re.fullmatch(re.escape(old).replace(r"\ ", " ?"), text)
-                    and not re.search(r"\b[A-Za-z] [a-z]\b", old)):
+        key = dialogue_key(text)
+        for old in sorted(nearby, key=len, reverse=True):
+            if (old != text and dialogue_key(old) == key and len(old) >= len(text)
+                    and not re.search(r"(?<=[A-Z])l(?=[A-Z])|(?<!\w)l'", old)
+                    and not re.search(r"\b[A-Za-z] [a-z]\b", old)
+                    and (len(old) > len(text) or old.startswith("I..."))):
                 item["text"] = old
                 break
+            if len(old) <= len(text):
+                continue
             if (len(nearby) >= 2 and nearby[0] == nearby[1] == old and len(old) == len(text) + 1
                     and any(old[:m.start()] + old[m.start()+1:] == text
                             for m in re.finditer(r"([a-z])\1", old))):
@@ -250,10 +275,19 @@ def stabilize_subtitles(detected, history):
     history.appendleft(raw)
 
 
-def ready_subtitles(detected, previous):
+def ready_subtitles(detected, previous, progressive=False):
     """Evita traduzir cada prefixo durante a animação de escrita."""
-    return [item for item in detected if item["text"] in previous
-            or item["text"].rstrip('”"’)]').endswith((".", "?", "!", "…", "。", "？", "！"))]
+    ready = []
+    for item in detected:
+        text = item["text"]
+        if text in previous or text.rstrip('”"’)]').endswith((".", "?", "!", "…", "。", "？", "！")):
+            ready.append(item)
+        elif progressive:
+            # Mostra só as frases completas enquanto a última ainda está mudando.
+            parts = gaming_fast.sentences(text)
+            if len(parts) > 1:
+                ready.append(dict(item, text=" ".join(parts[:-1]), partial=True))
+    return ready
 
 
 def speaker_label(item, detected):
@@ -328,39 +362,58 @@ def metadata_label(text):
 
 
 class ReadingTime:
-    """Mantém uma fala curta demais na tela sem atrasar nem cobrir a próxima."""
+    """Reserva tempo de leitura independente para até duas falas recentes."""
     def __init__(self):
-        self.current = self.previous = None
+        self.lines = {}
 
     def extend(self, labels, rect, now):
         w, h = rect[2] - rect[0], rect[3] - rect[1]
-        dialogue = [(item["text"], out) for item, out in labels
-                    if item["box"][1] >= .35*h and len(out) >= 8
-                    and item["text"].endswith((".", "!", "?", "…"))]
-        active = max(dialogue, key=lambda pair: len(pair[0]), default=None)
-        if self.current and self.current[:2] != active:
-            self.previous, self.current = self.current, None
-        if self.previous and self.previous[2] <= now:
-            self.previous = None
-        if active and not self.current:
-            # Inclui a mudança de posição e breves falhas de leitura durante a animação.
-            deadline = now + min(12, max(2.5, .9 + len(active[1]) / 16))
-            if self.previous:
-                old = self.previous[0]
-                if self.previous[:2] == active:
-                    deadline = self.previous[2]
-                    self.previous = None
-                elif active[0].startswith(old) or SequenceMatcher(None, old, active[0]).ratio() > .88:
-                    self.previous = None
-            self.current = (*active, deadline)
-        if (not self.previous or h < 160 or w < 320
-                or any(item.get("background_box", item["box"])[1] < .30*h
-                       or item["text"] == self.previous[0] for item, _ in labels)):
+        if h < 160 or w < 320:
             return labels
-        source, text, _ = self.previous
-        box = (w//12, 4, w-w//12, int(.28*h))
-        extra = {"box": box, "line": round(.085*h), "text": source, "reading": True}
-        return labels + [(extra, "Anterior · " + text)]
+        visible = {item["text"] for item, _ in labels}
+        for source, (_, deadline) in list(self.lines.items()):
+            if source not in visible and now >= deadline:
+                del self.lines[source]
+        for item, text in labels:
+            source = item["text"]
+            if (item["box"][1] < .35*h or not source.endswith((".", "!", "?", "…"))
+                    or source in self.lines or len(text) < 3):
+                continue
+            # Uma frase que cresce durante a digitação substitui a sua versão parcial.
+            for old in list(self.lines):
+                if old not in visible and (source.startswith(old) or source.endswith(" " + old)
+                        or dialogue_key(old) == dialogue_key(source) or
+                        (len(old) >= 16 and SequenceMatcher(None, old, source).ratio() > .88)):
+                    del self.lines[old]
+            self.lines[source] = (text, now + min(12, max(2.5, .9 + len(text) / 16)))
+        while len(self.lines) > 3:
+            del self.lines[next(iter(self.lines))]
+        held = [(s, t) for s, (t, _) in self.lines.items() if s not in visible][-2:]
+        if not held:
+            return labels
+        # Usa só o espaço livre. Um ícone no canto não deve apagar a legenda.
+        left, right = w//12, w-w//12
+        limit = int(.32*h)
+        top = 4
+        gaps = []
+        obstacles = (item.get("background_box", item["box"]) for item, _ in labels)
+        for x, y, r, b in sorted(obstacles, key=lambda box: box[1]):
+            if x < right and r > left and y < limit + 4:
+                gaps.append((top, y - 4))
+                top = max(top, b + 4)
+        gaps.append((top, limit))
+        top, bottom = max(gaps, key=lambda gap: gap[1] - gap[0])
+        if bottom - top < .12*h:
+            return labels
+        if bottom - top < .24*h:
+            held = held[-1:]
+        result = list(labels)
+        step = (bottom - top) // len(held)
+        for i, (source, text) in enumerate(held):
+            box = (left, top + i*step, right, top + (i+1)*step - 4)
+            extra = {"box": box, "line": round(.085*h), "text": source, "reading": True}
+            result.append((extra, "Anterior · " + text))
+        return result
 
 
 class Session:
@@ -475,9 +528,9 @@ class Session:
             if self.area == "bottom":
                 if self.fast:
                     stabilize_subtitles(detected, history)
-                ready = ready_subtitles(detected, last_texts)
+                ready = ready_subtitles(detected, last_texts, progressive=self.fast)
                 last_texts = {item["text"] for item in detected}
-                if len(ready) != len(detected):
+                if len(ready) != len(detected) or any(item.get("partial") for item in ready):
                     previous = None  # Confirme também se o fundo parou de mudar.
                 detected = ready
             # A próxima leitura substitui a anterior mesmo durante uma inferência demorada.

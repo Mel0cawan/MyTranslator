@@ -114,8 +114,14 @@ def brazilian(source, text):
         return text
     if re.search(r"\bI(?:'ll| will) plan\b", source, re.I):
         text = re.sub(r"\bplaneio\b", "vou planejar", text)
+    if re.search(r"\btooth and nail\b", source, re.I):
+        text = text.replace("contra dentes e pregos", "com unhas e dentes")
+    if re.search(r"\ba sucker for punishment\b", source, re.I):
+        text = re.sub(r"é (?:um|uma) aldrabon[ao] por castigo", "adora um desafio", text)
+    if re.search(r"\beye-opener\b", source, re.I):
+        text = text.replace("foi um grande apetrecho", "abriu meus olhos")
     for original, replacement in (
-        (r"\b([Ee]stá|[Ee]stava) a divertir-se\b", r"\1 se divertindo"),
+        (r"\b([Ee]stá|[Ee]stava|estar) a divertir-se\b", r"\1 se divertindo"),
         (r"\bViste-o por ti mesmo\b", "Você viu com seus próprios olhos"),
         (r"\blembras-te\b", "lembra"),
         (r"\bquerias falar\b", "você queria falar"),
